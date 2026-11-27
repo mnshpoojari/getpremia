@@ -7,7 +7,7 @@ import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence
 import { StageTimer, currentTimer, runWithTimer, timed } from '@/lib/thesis/timing'
 import { gapDirectionLabel, premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation, tierWording } from '@/lib/thesis/premiaCheck'
 import { getMarketContext } from '@/lib/queries/marketContext'
-import { getSectorContext } from '@/lib/queries/sectorContext'
+import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
 import { SIGNAL_THRESHOLDS, activeMonthsInWindow, calculateMomentum, getSignalTier, hasDocumentedPriorPeak, shouldShowDealTrend, shouldShowSignalGap, toPercentages } from '@/lib/signalLogic'
 
@@ -1411,7 +1411,8 @@ async function handleAnalyse(req: NextRequest) {
     const reportGeography = explicitUaeCity ?? (geography === 'Other' ? 'Global (no geography specified)' : geography)
     const benchmarkGeography = explicitUaeCity
       ? 'UAE'
-      : geography === 'Other' ? 'Global' : geography
+      : /\b(?:uae|united arab emirates)\b/i.test(thesis) ? 'United Arab Emirates'
+        : geography === 'Other' ? 'Global' : geography
 
     // Steps 1b + role-separated stored signal data + market context in parallel
     // The research prefetch is awaited (own 15 s cap, errors swallowed) so its cache write finishes before the response ends.
@@ -1748,15 +1749,22 @@ async function handleAnalyse(req: NextRequest) {
 
     // Thin pages need useful, explicitly non-deal context. Search is free RSS
     // plus existing public research; failure is isolated from deal classification.
-    const sectorContext = await withTimeout(getSectorContext({
+    const sectorContextResult = await withTimeout(getSectorContext({
       sector,
       geography: reportGeography,
+      query: `${thesis} ${raw_query}`,
       market: marketContext,
       trackedDeals: enrichedDealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
       policyItems: publicLanes.policyItems,
       filingItems: publicLanes.filingItems,
       startupItems: startupItemsDeduped,
-    }), 13_000)
+    }), 24_000)
+    const sectorContext = sectorContextResult ?? fallbackSectorContext({
+      sector,
+      geography: reportGeography,
+      market: marketContext,
+      trackedDeals: enrichedDealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
+    })
     const regionalTimelineCount = sectorContext?.timeline.filter(item => item.tier === 'Regional context').length ?? 0
     const adjacentTimelineCount = sectorContext?.timeline.filter(item => item.tier === 'Adjacent context').length ?? 0
     const policyTags = new Set(['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports', 'Official source'])

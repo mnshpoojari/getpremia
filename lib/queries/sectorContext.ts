@@ -21,6 +21,25 @@ const SB_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
 const CACHE_MAX_AGE = 24 * 60 * 60 * 1000
 const REQUEST_TIMEOUT = 1100
 
+const COUNTRY_MENTIONS: [RegExp, string][] = [
+  [/\b(?:uae|united arab emirates|dubai|abu dhabi)\b/i, 'United Arab Emirates'],
+  [/\b(?:india|indian)\b/i, 'India'], [/\b(?:singapore|singaporean)\b/i, 'Singapore'],
+  [/\b(?:indonesia|indonesian)\b/i, 'Indonesia'], [/\b(?:vietnam|vietnamese)\b/i, 'Vietnam'],
+  [/\b(?:thailand|thai)\b/i, 'Thailand'], [/\b(?:malaysia|malaysian)\b/i, 'Malaysia'],
+  [/\b(?:philippines|filipino)\b/i, 'Philippines'], [/\b(?:united states|usa|american)\b/i, 'United States'],
+  [/\b(?:united kingdom|britain|british)\b/i, 'United Kingdom'], [/\b(?:australia|australian)\b/i, 'Australia'],
+  [/\b(?:canada|canadian)\b/i, 'Canada'], [/\b(?:germany|german)\b/i, 'Germany'],
+  [/\b(?:france|french)\b/i, 'France'], [/\b(?:japan|japanese)\b/i, 'Japan'],
+  [/\b(?:saudi arabia|saudi)\b/i, 'Saudi Arabia'], [/\b(?:qatar|qatari)\b/i, 'Qatar'],
+  [/\b(?:bahrain|bahraini)\b/i, 'Bahrain'], [/\b(?:oman|omani)\b/i, 'Oman'],
+  [/\b(?:kuwait|kuwaiti)\b/i, 'Kuwait'], [/\b(?:south korea|korean)\b/i, 'South Korea'],
+]
+
+function researchGeography(geography: string, query = '') {
+  if (!/^(?:middle east|mena|asia|asia pacific|apac|europe|africa|latin america|global)$/i.test(geography.trim())) return geography
+  return COUNTRY_MENTIONS.find(([pattern]) => pattern.test(query))?.[1] ?? geography
+}
+
 function decodeXml(value: string) {
   return value.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
 }
@@ -69,6 +88,19 @@ const REGIONAL_QUERIES: Record<string, { country: string; lang: string; edition:
     { country: 'PH', lang: 'en-PH', edition: 'PH:en', query: 'logistics warehouse port investment' },
   ],
   india: [{ country: 'IN', lang: 'hi-IN', edition: 'IN:hi', query: 'रक्षा एयरोस्पेस निवेश अधिग्रहण' }],
+  'united arab emirates': [
+    { country: 'AE', lang: 'en-AE', edition: 'AE:en', query: 'artificial intelligence AI investment UAE' },
+    { country: 'AE', lang: 'ar-AE', edition: 'AE:ar', query: 'الذكاء الاصطناعي استثمار الإمارات' },
+  ],
+  'middle east': [
+    { country: 'AE', lang: 'en-AE', edition: 'AE:en', query: 'AI artificial intelligence UAE investment' },
+    { country: 'AE', lang: 'ar-AE', edition: 'AE:ar', query: 'الذكاء الاصطناعي استثمار الإمارات' },
+  ],
+  'saudi arabia': [{ country: 'SA', lang: 'ar-SA', edition: 'SA:ar', query: 'استثمار الذكاء الاصطناعي السعودية' }],
+  qatar: [{ country: 'QA', lang: 'ar-QA', edition: 'QA:ar', query: 'استثمار الذكاء الاصطناعي قطر' }],
+  japan: [{ country: 'JP', lang: 'ja-JP', edition: 'JP:ja', query: '人工知能 投資' }],
+  germany: [{ country: 'DE', lang: 'de-DE', edition: 'DE:de', query: 'künstliche Intelligenz Investitionen' }],
+  france: [{ country: 'FR', lang: 'fr-FR', edition: 'FR:fr', query: 'intelligence artificielle investissement' }],
 }
 
 const OFFICIAL_POLICY_DOMAINS: Record<string, string[]> = {
@@ -76,19 +108,30 @@ const OFFICIAL_POLICY_DOMAINS: Record<string, string[]> = {
   india: ['pib.gov.in', 'mod.gov.in', 'commerce.gov.in', 'investindia.gov.in'],
   singapore: ['gov.sg'], indonesia: ['go.id'], vietnam: ['gov.vn'], thailand: ['go.th'], malaysia: ['gov.my'], philippines: ['gov.ph'],
   'united states': ['.gov'], 'united kingdom': ['gov.uk'], australia: ['gov.au'], canada: ['canada.ca'], germany: ['bund.de'], france: ['gouv.fr'], japan: ['go.jp'],
+  'united arab emirates': ['u.ae', 'ai.gov.ae', 'mof.gov.ae'], 'middle east': ['u.ae', 'ai.gov.ae', 'mof.gov.ae', 'gov.sa', 'gov.qa'],
+  'saudi arabia': ['gov.sa'], qatar: ['gov.qa'], bahrain: ['gov.bh'], oman: ['gov.om'], kuwait: ['gov.kw'],
+  'south korea': ['go.kr'], brazil: ['gov.br'], mexico: ['gob.mx'],
 }
 
-function queryProfile(sector: string, geography: string) {
+function queryProfile(sector: string, geography: string, query = '') {
   const key = sector.toLowerCase()
-  const geo = geography.toLowerCase()
-  const synonyms = key.includes('logistic') ? 'supply chain freight forwarding last mile warehousing cold chain 3PL' : key.includes('defen') || key.includes('aerospace') ? 'defence aerospace aircraft military manufacturing' : key.includes('energy') ? 'renewable power electricity energy transition' : `${sector} investment companies market`
-  const policy = key.includes('logistic') ? 'transport infrastructure logistics policy ports trade' : key.includes('defen') ? 'defence procurement budget indigenisation export policy' : key.includes('energy') ? 'energy policy regulation infrastructure' : `${sector} policy regulation investment`
-  return { synonyms, policy, geo }
+  const request = query.toLowerCase()
+  const isAI = /\b(ai|artificial intelligence)\b/.test(key) || /\b(ai|artificial intelligence)\b/.test(request)
+  const synonyms = isAI ? `artificial intelligence generative AI machine learning data centres cloud computing ${geography} technology investment` : key.includes('logistic') ? 'supply chain freight forwarding last mile warehousing cold chain 3PL' : key.includes('defen') || key.includes('aerospace') ? 'defence aerospace aircraft military manufacturing' : key.includes('energy') ? 'renewable power electricity energy transition' : `${sector} investment companies market`
+  const policy = isAI ? `${geography} national artificial intelligence strategy government AI policy regulation data protection investment` : key.includes('logistic') ? 'transport infrastructure logistics policy ports trade' : key.includes('defen') ? 'defence procurement budget indigenisation export policy' : key.includes('energy') ? 'energy policy regulation infrastructure' : `${sector} policy regulation investment`
+  return { synonyms, policy }
 }
 
-function localQueriesFor(sector: string, geography: string) {
+function localQueriesFor(sector: string, geography: string, query = '') {
   const base = REGIONAL_QUERIES[geography.toLowerCase()] ?? []
   const normalized = sector.toLowerCase()
+  if (/\b(?:uae|united arab emirates|dubai|abu dhabi)\b/i.test(`${query} ${geography}`)) {
+    const terms = /\b(ai|artificial intelligence)\b/i.test(`${sector} ${query}`) ? ['artificial intelligence UAE investment', 'الذكاء الاصطناعي استثمار الإمارات'] : [`${sector} UAE investment company`, `${sector} استثمار الإمارات`]
+    return REGIONAL_QUERIES['united arab emirates'].map((item, index) => ({ ...item, query: terms[index] ?? item.query }))
+  }
+  if (base.length && geography.toLowerCase() !== 'southeast asia') {
+    return base.map(item => ({ ...item, query: `${item.query} ${sector} ${query}` }))
+  }
   const localTerms = normalized.includes('logistic') || normalized.includes('supply chain')
     ? ['logistics freight warehousing port investment', 'logistik pergudangan pelabuhan investasi', 'logistics kho vận cảng đầu tư', 'โลจิสติกส์ คลังสินค้า ท่าเรือ ลงทุน', 'logistik gudang pelabuhan pelaburan', 'logistics warehouse port investment']
     : normalized.includes('defen') || normalized.includes('aerospace')
@@ -128,7 +171,7 @@ async function buildPrimer(sector: string, geography: string, market: MarketCont
     ...newsSources.filter(source => source.date && source.url && source.content).map(source => ({ ...source, content: source.content ?? '' })),
   ].filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index).slice(0, 18).map((source, index) => ({ ...source, id: index + 1 }))
   if (datedSources.length < 2 || !process.env.GEMINI_API_KEY) return []
-  const instructions = `Write a factual, cited sector primer for ${sector} in ${geography}. Use only the dated source excerpts and benchmark values below. Return JSON only: {"sections":[{"key":"what_it_is|size_and_growth|structure|activity|drivers|risks|regulation","title":"...","claims":[{"text":"one concise factual sentence","sourceIds":[1]}]}]}. Aim for at least four of the seven sections, and cover all seven only when the supplied sources support them. Every claim must cite one or more valid sourceIds. If geography is a multi-country region, include country-level activity only when a supplied source supports it. Do not infer from missing data, estimate values, or state a trend without direct evidence. Never call a sector quiet or inactive. Omit unsupported claims.
+  const instructions = `Write a factual, cited sector primer for ${sector} in ${geography}. Use only the dated source excerpts and benchmark values below. Return JSON only: {"sections":[{"key":"what_it_is|size_and_growth|structure|activity|drivers|risks|regulation|short_term_outlook","title":"...","claims":[{"text":"one concise factual sentence","sourceIds":[1]}]}]}. Aim for at least four sections when the sources support them. Include what happened in the last 12 months and a cautious short-term outlook based only on dated, sourced drivers, constraints and announced plans; label conditional outlook as a scenario, never as a prediction. Every claim must cite one or more valid sourceIds. If geography is a multi-country region, include country-level activity only when a supplied source supports it. Do not infer from missing data, estimate values, or state a trend without direct evidence. Never call a sector quiet or inactive. Omit unsupported claims.
 
 Benchmarks (use only when the corresponding source excerpt supports it): ${JSON.stringify(datedSources.filter(source => source.title === 'Market size benchmark' || source.title === 'CAGR benchmark').map(source => ({ id: source.id, title: source.title, date: source.date, source: source.source, excerpt: source.content })))}
 Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, date: s.date, title: s.title, excerpt: (s.content ?? '').slice(0, 600) })))} `
@@ -139,7 +182,7 @@ Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, d
       const prompt = `${instructions}\n${attempt ? `The previous draft had ${sections.length} valid sections. Retry to provide four supported sections if possible; omit unsupported claims.\n` : ''}`
       const response = await Promise.race([
         model.generateContent(prompt),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('primer timeout')), 3000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('primer timeout')), 4500)),
       ])
       const raw = response.response.text().replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
       const parsed = JSON.parse(raw) as { sections?: PrimerSection[] }
@@ -147,7 +190,7 @@ Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, d
         key: section.key,
         title: section.title,
         claims: (section.claims ?? []).filter(claim => claim.text && !/\b(?:quiet|inactive)\b/i.test(claim.text) && claim.sourceIds?.length && claim.sourceIds.every(id => Number.isInteger(id) && id >= 1 && id <= datedSources.length)).slice(0, 4),
-      })).filter(section => section.claims.length > 0 && ['what_it_is', 'size_and_growth', 'structure', 'activity', 'drivers', 'risks', 'regulation'].includes(section.key)).slice(0, 7)
+      })).filter(section => section.claims.length > 0 && ['what_it_is', 'size_and_growth', 'structure', 'activity', 'drivers', 'risks', 'regulation', 'short_term_outlook'].includes(section.key)).slice(0, 8)
       if (sections.length >= 4) break
     }
     return sections
@@ -158,7 +201,7 @@ Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, d
 }
 
 async function fetchIndicators(geography: string, sector: string) {
-  const countries: Record<string, string> = { India: 'IND', 'United States': 'USA', 'United Kingdom': 'GBR', Singapore: 'SGP', Indonesia: 'IDN', Vietnam: 'VNM', Thailand: 'THA', Malaysia: 'MYS', Philippines: 'PHL', Germany: 'DEU', France: 'FRA', Japan: 'JPN' }
+  const countries: Record<string, string> = { India: 'IND', 'United States': 'USA', 'United Kingdom': 'GBR', 'United Arab Emirates': 'ARE', Singapore: 'SGP', Indonesia: 'IDN', Vietnam: 'VNM', Thailand: 'THA', Malaysia: 'MYS', Philippines: 'PHL', Germany: 'DEU', France: 'FRA', Japan: 'JPN', 'Saudi Arabia': 'SAU', Qatar: 'QAT', Bahrain: 'BHR', Oman: 'OMN', Kuwait: 'KWT', 'South Korea': 'KOR', Brazil: 'BRA', Mexico: 'MEX' }
   const country = countries[geography]
   const region = geography.toLowerCase() === 'southeast asia'
   const countryCodes = region ? ['SGP', 'IDN', 'VNM', 'THA', 'MYS', 'PHL'] : country ? [country] : []
@@ -170,7 +213,9 @@ async function fetchIndicators(geography: string, sector: string) {
       ? [{ code: 'MS.MIL.XPND.GD.ZS', label: 'Military expenditure (% of GDP)' }, { code: 'MS.MIL.XPND.CD', label: 'Military expenditure (current US$)' }, { code: 'TX.VAL.MRCH.CD.WT', label: 'Merchandise exports (current US$)' }]
       : normalizedSector.includes('energy')
         ? [{ code: 'EG.ELC.RNEW.ZS', label: 'Renewable electricity (% of total)' }, { code: 'EG.FEC.RNEW.ZS', label: 'Renewable energy (% of total use)' }, { code: 'EG.USE.ELEC.KH.PC', label: 'Electricity use per capita' }]
-        : [{ code: 'NY.GDP.MKTP.CD', label: 'GDP (current US$)' }, { code: 'NE.TRD.GNFS.ZS', label: 'Trade (% of GDP)' }, { code: 'IT.NET.USER.ZS', label: 'Internet use (% of population)' }]
+        : /\b(?:ai|artificial intelligence)\b/i.test(sector)
+          ? [{ code: 'GB.XPD.RSDV.GD.ZS', label: 'Research and development expenditure (% of GDP)' }, { code: 'IT.NET.USER.ZS', label: 'Internet use (% of population)' }, { code: 'NY.GDP.MKTP.CD', label: 'GDP (current US$)' }]
+          : [{ code: 'NY.GDP.MKTP.CD', label: 'GDP (current US$)' }, { code: 'NE.TRD.GNFS.ZS', label: 'Trade (% of GDP)' }, { code: 'IT.NET.USER.ZS', label: 'Internet use (% of population)' }]
   const results = await Promise.all(definitions.map(async item => {
     try {
       const response = await fetch(`https://api.worldbank.org/v2/country/${countryCodes.join(';')}/indicator/${item.code}?format=json&per_page=100&date=2015:2026`, { signal: AbortSignal.timeout(2200), next: { revalidate: 86400 } })
@@ -212,13 +257,16 @@ function classifyPolicy(title: string) {
 export async function getSectorContext(params: {
   sector: string
   geography: string
+  query?: string
   market: MarketContextResult | null
   trackedDeals: { title: string; url: string; published_date: string; source: string }[]
   policyItems?: ContextPolicyItem[]
   filingItems?: ContextLaneItem[]
   startupItems?: ContextLaneItem[]
 }): Promise<SectorContext> {
-  const cached = await cachedContext(params.sector, params.geography)
+  const searchGeography = researchGeography(params.geography, params.query)
+  const profile = queryProfile(params.sector, searchGeography, params.query)
+  const cached = await cachedContext(params.sector, searchGeography)
   if (cached) {
     const nowMs = Date.now() - 2 * 365 * 24 * 60 * 60 * 1000
     const tracked = params.trackedDeals.filter(item => new Date(item.published_date).getTime() >= nowMs).map(item => ({ title: item.title, url: item.url, source: item.source || hostName(item.url), date: item.published_date.slice(0, 10), tier: 'Tracked deal' as const }))
@@ -229,13 +277,12 @@ export async function getSectorContext(params: {
     return { ...cached, timeline: [...tracked, ...policy, ...laneItems, ...cached.timeline.filter(item => item.tier !== 'Tracked deal')].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15) }
   }
 
-  const profile = queryProfile(params.sector, params.geography)
   const steps: string[] = ['tracked sources (90d)']
   const now = new Date()
   const after = new Date(now); after.setFullYear(after.getFullYear() - 2)
   const before = new Date(now); before.setDate(before.getDate() - 90)
   const time = `after:${after.toISOString().slice(0, 10)} before:${before.toISOString().slice(0, 10)}`
-  const region = params.geography.toLowerCase() === 'southeast asia' ? 'ASEAN Asia Pacific' : params.geography
+  const region = searchGeography.toLowerCase() === 'southeast asia' ? 'ASEAN Asia Pacific' : searchGeography
   let news: FeedNews[] = []
   let searchedQueryCount = 0
   const merge = (...batches: Awaited<ReturnType<typeof googleNews>>[]) => {
@@ -260,28 +307,31 @@ export async function getSectorContext(params: {
     steps.push('widening stopped (5+ exact-geography tracked items)')
   } else {
   const exact = await Promise.all([
-    googleNews(`${params.sector} ${params.geography} ${time}`, 'en-US', 'US', 'US:en'),
-    googleNews(`${params.sector} ${params.geography} investment policy ${time}`, 'en-US', 'US', 'US:en'),
+    googleNews(`${params.sector} ${searchGeography} ${time}`, 'en-US', 'US', 'US:en'),
+    googleNews(`${params.sector} ${searchGeography} ${profile.policy} ${time}`, 'en-US', 'US', 'US:en'),
   ])
   searchedQueryCount += 2
   steps.push('same sources (12–24 months)')
   news = mergeTagged(news, merge(...exact), 'Regional context')
   if (news.length < 5) {
     const wide = await Promise.all([
-      googleNews(`${params.sector} ${params.geography} deals funding acquisition ${time}`, 'en-US', 'US', 'US:en'),
-      googleNews(`${params.sector} ${params.geography} ${profile.synonyms} ${time}`, 'en-US', 'US', 'US:en'),
+      googleNews(`${params.sector} ${searchGeography} deals funding acquisition ${time}`, 'en-US', 'US', 'US:en'),
+      googleNews(`${params.sector} ${searchGeography} ${profile.synonyms} ${time}`, 'en-US', 'US', 'US:en'),
     ])
     searchedQueryCount += 2; news = merge(news, ...wide)
   }
   if (news.length < 5) {
     steps.push('parent region')
+    const regionalCountries = searchGeography.toLowerCase() === 'southeast asia'
+      ? ['Singapore', 'Indonesia', 'Vietnam', 'Thailand', 'Malaysia', 'Philippines']
+      : searchGeography.toLowerCase() === 'middle east'
+        ? ['United Arab Emirates', 'Saudi Arabia', 'Qatar', 'Bahrain', 'Oman', 'Kuwait']
+        : []
     const regionalQueries = [
-      googleNews(`${params.sector} ${region} investment funding acquisition ${time}`, 'en-US', 'US', 'US:en'),
-      ...(params.geography.toLowerCase() === 'southeast asia'
-        ? ['Singapore', 'Indonesia', 'Vietnam', 'Thailand', 'Malaysia', 'Philippines'].map(country => googleNews(`${params.sector} ${country} company investment acquisition policy ${time}`, 'en-US', 'US', 'US:en'))
-        : []),
+      googleNews(`${params.sector} ${region} ${profile.synonyms} investment funding acquisition ${time}`, 'en-US', 'US', 'US:en'),
+      ...regionalCountries.map(country => googleNews(`${params.sector} ${country} company investment acquisition policy ${time}`, 'en-US', 'US', 'US:en')),
     ]
-    const domains = OFFICIAL_POLICY_DOMAINS[params.geography.toLowerCase()] ?? []
+    const domains = OFFICIAL_POLICY_DOMAINS[searchGeography.toLowerCase()] ?? OFFICIAL_POLICY_DOMAINS[params.geography.toLowerCase()] ?? []
     steps.push(domains.length ? 'official regional policy sources' : 'official-source search')
     const officialQueries = domains.length
       ? domains.slice(0, 4).map(domain => googleNews(`site:${domain} ${params.sector} policy investment procurement budget ${time}`, 'en-US', 'US', 'US:en'))
@@ -296,7 +346,7 @@ export async function getSectorContext(params: {
   }
   if (news.length < 5) {
     steps.push('adjacent sub-sectors and synonyms')
-    const adjacent = await googleNews(`${profile.synonyms} ${params.geography} ${time}`, 'en-US', 'US', 'US:en')
+    const adjacent = await googleNews(`${profile.synonyms} ${searchGeography} ${time}`, 'en-US', 'US', 'US:en')
     searchedQueryCount++; news = mergeTagged(news, adjacent, 'Adjacent context')
   }
   if (news.length < 5) {
@@ -308,7 +358,7 @@ export async function getSectorContext(params: {
     searchedQueryCount += batches.length; news = mergeTagged(news, merge(...batches), 'Regional context')
   }
   if (news.length < 5) {
-    const localQueries = localQueriesFor(params.sector, params.geography)
+    const localQueries = localQueriesFor(params.sector, searchGeography, params.query)
     if (localQueries.length) {
       steps.push('local-language queries')
       const local = await Promise.all(localQueries.map(item => googleNews(`${item.query} ${time}`, item.lang, item.country, item.edition)))
@@ -340,8 +390,8 @@ export async function getSectorContext(params: {
   if (params.startupItems?.length) steps.push('startup funding trackers')
   const newsSources = [...timelineNews, ...policyTimeline, ...laneTimeline].map(item => ({ title: item.title, url: item.url, source: item.source, date: item.date, content: item.content }))
   const [primer, indicators] = await Promise.all([
-    buildPrimer(params.sector, params.geography, params.market, newsSources),
-    fetchIndicators(params.geography, params.sector),
+    buildPrimer(params.sector, searchGeography, params.market, newsSources),
+    fetchIndicators(searchGeography, params.sector),
   ])
   if (indicators.length) steps.push('public indicators')
   const externalCount = timelineNews.length + policyTimeline.length + laneTimeline.length
@@ -351,7 +401,7 @@ export async function getSectorContext(params: {
     .filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
     .slice(0, 18).map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date as string }))
   const result = { primer, sources, timeline: [...tracked, ...timelineNews, ...policyTimeline, ...laneTimeline].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15), searchSummary, searchedSteps: steps, indicators }
-  void cacheContext(params.sector, params.geography, result)
+  void cacheContext(params.sector, searchGeography, result)
   return result
 }
 
@@ -360,4 +410,44 @@ export function primerSources(market: MarketContextResult | null) {
   if (market?.market_size.value != null && market.market_size.source_url) rows.push({ title: 'Market size benchmark', url: market.market_size.source_url, source: market.market_size.source_name ?? hostName(market.market_size.source_url), date: market.market_size.year ? String(market.market_size.year) : null, content: `${market.market_size.value} billion USD market size for ${market.market_size.geography_scope ?? 'the stated geography'}` })
   if (market?.cagr.value != null && market.cagr.source_url) rows.push({ title: 'CAGR benchmark', url: market.cagr.source_url, source: market.cagr.source_name ?? hostName(market.cagr.source_url), date: market.cagr.period ?? null, content: `${market.cagr.value}% CAGR over ${market.cagr.period ?? 'the stated period'} for ${market.cagr.geography_scope ?? 'the stated geography'}` })
   return rows.filter(source => source.date && source.url).map((source, index) => ({ id: index + 1, ...source, date: source.date as string }))
+}
+
+export function fallbackSectorContext(params: {
+  sector: string
+  geography: string
+  market: MarketContextResult | null
+  trackedDeals: { title: string; url: string; published_date: string; source: string }[]
+}): SectorContext {
+  const sources = primerSources(params.market)
+    .filter(source => source.date && /\b20\d{2}(?:\s*[-–]\s*20\d{2})?\b/.test(source.date) && source.url)
+    .filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
+    .slice(0, 18)
+    .map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date }))
+  const sections: PrimerSection[] = []
+  const size = params.market?.market_size
+  const sizeSource = sources.find(source => source.title === 'Market size benchmark')
+  if (size?.value != null && sizeSource) sections.push({
+    key: 'size_and_growth', title: 'Size and growth',
+    claims: [{ text: `A published benchmark reports a USD ${size.value.toFixed(1)}bn market size for ${size.geography_scope ?? params.geography} in ${size.year ?? 'the stated period'}.`, sourceIds: [sizeSource.id] }],
+  })
+  const cagr = params.market?.cagr
+  const cagrSource = sources.find(source => source.title === 'CAGR benchmark')
+  if (cagr?.value != null && cagrSource && cagr.period && /\b20\d{2}(?:\s*[-–]\s*20\d{2})?\b/.test(cagr.period)) sections.push({
+    key: 'short_term_outlook', title: 'Published growth outlook',
+    claims: [{ text: `A research source projects ${cagr.value.toFixed(1)}% CAGR for ${cagr.geography_scope ?? params.geography} over ${cagr.period ?? 'its stated forecast period'}; this is a third-party market forecast, not confirmation of tracked deal momentum.`, sourceIds: [cagrSource.id] }],
+  })
+  const now = Date.now() + 24 * 60 * 60 * 1000
+  const twoYearsAgo = now - 2 * 365 * 24 * 60 * 60 * 1000
+  const timeline = params.trackedDeals.filter(item => {
+    const date = new Date(item.published_date).getTime()
+    return item.title && item.url && Number.isFinite(date) && date >= twoYearsAgo && date <= now
+  }).map(item => ({ title: item.title, url: item.url, source: item.source || hostName(item.url), date: item.published_date.slice(0, 10), tier: 'Tracked deal' as const }))
+  return {
+    primer: sections,
+    sources,
+    timeline,
+    searchSummary: 'Searched: tracked sources (90d). Background source search did not finish for this run; only sourced benchmarks and tracked deals are shown.',
+    searchedSteps: ['tracked sources (90d)', 'background search timed out'],
+    indicators: [],
+  }
 }
