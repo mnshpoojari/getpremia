@@ -11,6 +11,7 @@ import { buildFactsOnly } from '@/lib/thesis/validate'
 import { normaliseThesisMarkdown } from '@/lib/thesis/format'
 import { sourceGroups } from '@/lib/thesis/sourceGroups'
 import type { SectorContext } from '@/lib/queries/sectorContext'
+import { pluralize } from '@/lib/analysis/core'
 
 function useIsMobile(breakpoint = 700) {
   const [isMobile, setIsMobile] = useState(false)
@@ -24,6 +25,14 @@ function useIsMobile(breakpoint = 700) {
 }
 
 interface AnalyseResult {
+  analysis?: {
+    query: { sector: string; geography: string; scope: string; sub_sector: string; original: string; provided_terms: string[] }
+    evidence: { core90d: number; core180d: number; core12m: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; corePrior90d: number; coreSources: number }
+    counts: { core90d: number; core180d: number; core12m: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; dealSources: number; mediaItems90d: number }
+    classification: { direction: string; strength: string; scope: string; widenedCount: number; rule: string; scopeLabel: string }
+    rules: Record<string, number>
+    context?: SectorContext & { items: SectorContext['timeline'] }
+  }
   low_data_mode: boolean
   signal_thresholds?: { MIN_DEALS_FOR_DIRECTIONAL: number; MIN_DEALS_FOR_STAGE: number; MIN_SOURCES_FOR_STAGE: number; MIN_ACTIVE_MONTHS: number; MIN_CONFIDENCE_FOR_STAGE: number }
   sector?: string
@@ -37,7 +46,7 @@ interface AnalyseResult {
     showRawVerdict: boolean
   }
   chart_data: { month: string; deal_count: number; partial?: boolean }[]
-  deal_tape: { title: string; url: string; published_date: string; source: string; tag?: string; value?: number | null; deal_value?: number | null; buyer_name?: string | null; target_name?: string | null; sub_themes?: string[] }[]
+  deal_tape: { title: string; url: string; published_date: string; source: string; tag?: string; value?: number | null; deal_value?: number | null; buyer_name?: string | null; target_name?: string | null; target_geography?: string | null; target_sector?: string | null; investor_geography?: string | null; sub_themes?: string[] }[]
   policy_items?: { title: string; url: string; published_date: string; source: string; tag?: string }[]
   filing_items?: { title: string; url: string; published_date: string; source: string; tag?: string }[]
   startup_items?: { title: string; url: string; published_date: string; source: string; tag?: string }[]
@@ -84,6 +93,7 @@ interface AnalyseResult {
   buyer_composition?: Record<string, number>
   buyer_counts?: Record<string, number>
   buyer_sample_count?: number
+  buyer_names?: string[]
   three_things?: string[]
   scenario_triggers?: { event: string; likelyImpact: string }[]
   premia_read: string
@@ -107,7 +117,7 @@ function SectorPrimer({ context, expanded = false }: { context: SectorContext; e
       {context.primer.map(section => <div key={section.key}>
         <h3 className="serif" style={{ fontSize: 16, margin: '0 0 5px' }}>{section.title}</h3>
         {section.claims.map((claim, index) => <p key={`${section.key}-${index}`} style={{ margin: '0 0 7px', fontSize: 13, lineHeight: 1.65, color: 'var(--ink-soft)' }}>
-          {claim.text}{claim.sourceIds.map(id => <a key={id} href={`#sector-primer-source-${id}`} aria-label={`Source ${id}`} style={{ verticalAlign: 'super', fontSize: 9, marginLeft: 2, color: 'var(--results-gold)' }}>[{id}]</a>)}
+          {!/^according to\b/i.test(claim.text) && <>According to {claim.sourceIds.map(id => context.sources.find(source => source.id === id)?.source).filter(Boolean).join(' and ') || 'the cited source'}, </>}{claim.text}{claim.sourceIds.map(id => <a key={id} href={`#sector-primer-source-${id}`} aria-label={`Source ${id}`} style={{ verticalAlign: 'super', fontSize: 9, marginLeft: 2, color: 'var(--results-gold)' }}>[{id}]</a>)}
         </p>)}
       </div>)}
     </div> : <p style={{ margin: '12px 0 0', color: 'var(--ink-mute)', fontSize: 12, lineHeight: 1.6 }}>No sourced background claims passed the source and date checks for this run. The benchmarks and dated timeline below remain available where sources were found.</p>}
@@ -157,6 +167,8 @@ function SectorTimeline({ context }: { context: SectorContext }) {
 const STATE_META: Record<string, { color: string; bg: string; label: string; blurb: string }> = {
   'INSUFFICIENT DATA': { color: 'var(--results-class-insufficient)', bg: 'var(--results-soft-blue)', label: 'Insufficient Data',
     blurb: 'Source coverage is too thin to make a reliable market call yet.' },
+  'EARLY SIGNAL (LIMITED DATA)': { color: 'var(--results-class-directional)', bg: 'var(--results-paper)', label: 'Early signal · limited data',
+    blurb: 'Relevant evidence exists in a wider window or scope; it does not establish a current market-wide trend.' },
   'DIRECTIONAL READ': { color: 'var(--results-class-directional)', bg: 'var(--results-paper)', label: 'Directional Read',
     blurb: 'A small sample points in this direction. Treat it as an early clue, not a confirmed market pattern.' },
   'EARLY SIGNAL': { color: 'var(--results-class-emerging)', bg: 'var(--results-soft-sage)', label: 'Early Signal',
@@ -1425,7 +1437,10 @@ function ResultsContent() {
   }
 
   const assessment = data?.signal_assessment
-  const displayState = assessment?.showRawVerdict === false ? assessment.verdict : data?.consensus.state
+  const direction = data?.analysis?.classification.direction
+  const displayState = direction === 'Early signal (limited data)' ? 'EARLY SIGNAL (LIMITED DATA)'
+    : direction === 'Insufficient Data' ? 'INSUFFICIENT DATA'
+      : assessment?.showRawVerdict === false ? assessment.verdict : data?.consensus.state
   const meta = displayState ? (STATE_META[displayState] ?? STATE_META['QUIET']) : null
   const confColor = !assessment ? 'var(--results-slate)' : assessment.confidence >= 0.8 ? 'var(--results-sage)' : assessment.confidence >= 0.6 ? 'var(--results-gold)' : 'var(--results-slate)'
   const confLabel = assessment?.badge ?? ''
@@ -1441,7 +1456,7 @@ function ResultsContent() {
   const policyTimelineCount = data?.sector_context?.timeline.filter(item => item.tier === 'Regional context' && ['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports'].includes(item.tag ?? '')).length ?? 0
   const policyItemsCount = Math.max(data?.policy_items?.length ?? 0, policyTimelineCount)
   const allTrackedCountsZero = Boolean(data && data.stats.count_90d === 0 && (data.stats.media_mentions_90d ?? 0) === 0 && sourceCount === 0)
-  const hasTrackedChartSignal = Boolean(data?.chart_data.some(point => point.deal_count > 0))
+  const hasTrackedChartSignal = Boolean((data?.stats.count_365d ?? 0) >= (data?.analysis?.rules.MIN_DEALS_FOR_CHART ?? 3))
   const buyerSampleCount = data?.buyer_sample_count ?? data?.stats.count_90d ?? 0
   const showRawCounts = buyerSampleCount < 10
   const v = data?.stats.velocity_ratio ?? 1
@@ -1461,20 +1476,7 @@ function ResultsContent() {
       : STAGES.indexOf(data.thematic_stage.stage as typeof STAGES[number])
     const stageAccent = STAGE_ACCENTS[data.thematic_stage.stage] ?? meta.color
     if (isLowConfidence) {
-      const minimum = data.signal_thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2
-      const count = data.stats.count_90d
-      return (
-        <section className="results-coverage-meter" aria-label={`Coverage meter: ${count} tracked deals; ${minimum} needed to place a stage`}>
-          <div className="results-coverage-meter-copy">
-            <div className="mini-label">COVERAGE METER</div>
-            <strong>{count} of {minimum} deals</strong>
-          </div>
-          <div className="results-coverage-segments" aria-hidden="true">
-            {Array.from({ length: minimum }, (_, index) => <span key={index} className={index < Math.min(count, minimum) ? 'is-filled' : ''} />)}
-          </div>
-          <p>More deals needed to place this thesis</p>
-        </section>
-      )
+      return null
     }
     return (
       <div className="results-stage" style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--results-line)' }}>
@@ -1604,7 +1606,7 @@ function ResultsContent() {
               <div className="results-print-classification">{meta.label}</div>
               <p className="results-print-meta">{analysisDate && Number.isFinite(analysisDate.getTime()) ? analysisDate.toLocaleDateString() : 'Date unavailable'}</p>
             </div>
-            <p className="results-print-meta">{displayState} · {data.stats.count_90d} tracked deal records · {data.stats.media_mentions_90d ?? 0} media items · past 90 days</p>
+            <p className="results-print-meta">{displayState} · {pluralize(data.analysis?.counts.core90d ?? data.stats.count_90d, 'tracked deal')} · {pluralize(data.stats.media_mentions_90d ?? 0, 'media item')} · past 90 days</p>
             <h2>Directional read</h2>
             <p>{data.premia_read}</p>
             <h2>Evidence at a glance</h2>
@@ -1640,7 +1642,7 @@ function ResultsContent() {
           ) : data ? (
             <div className="fade-up">
               <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-mute)' }}>
-                Based on {data.stats.items_tracked ?? data.stats.count_90d + (data.stats.media_mentions_90d ?? 0)} tracked items ({data.stats.count_90d} deals + {data.stats.media_mentions_90d ?? 0} media mentions) · {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'} · past 90 days
+                {data.analysis?.classification.scopeLabel ?? `Based on ${pluralize(data.stats.count_90d, 'tracked deal')} and ${pluralize(data.stats.media_mentions_90d ?? 0, 'media mention')} over 90 days`} · {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}
               </p>
               <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--ink-mute)' }}>Classified on the last 90 days; chart shows 12 months for context.</p>
               <details className="results-data-receipt">
@@ -1648,8 +1650,8 @@ function ResultsContent() {
                 <div className="results-data-receipt-body">
                   <p>Observed items captured for this thesis; counts do not represent the full market. Classified on the last 90 days; chart shows 12 months for context.</p>
                   <div className="results-data-receipt-stats">
-                    <span><strong>{data.stats.count_90d}</strong> deal records</span>
-                    <span><strong>{data.stats.media_mentions_90d ?? 0}</strong> media items</span>
+                    <span><strong>{data.analysis?.counts.core90d ?? data.stats.count_90d}</strong> {pluralize(data.analysis?.counts.core90d ?? data.stats.count_90d, 'deal record').replace(/^\d+\s/, '')}</span>
+                    <span><strong>{data.stats.media_mentions_90d ?? 0}</strong> {pluralize(data.stats.media_mentions_90d ?? 0, 'media item').replace(/^\d+\s/, '')}</span>
                     <span><strong>{data.stats.distinct_deal_source_count ?? 0}</strong> deal publishers</span>
                     <span><strong>{data.stats.distinct_narrative_source_count ?? 0}</strong> media publishers</span>
                     {analysisDate && Number.isFinite(analysisDate.getTime()) && (
@@ -1725,10 +1727,10 @@ function ResultsContent() {
                     <MarketContextPanel data={data.market_context} isMobile={isMobile} prominent fallbackGeography={data.geography} />
                   </div>
                 )}
-                {isThinData && data.sector_context && <div className="fade-up" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
-                  <SectorPrimer context={data.sector_context} expanded />
-                  <KeyIndicators context={data.sector_context} />
-                  <SectorTimeline context={data.sector_context} />
+                {isThinData && (data.analysis?.context ?? data.sector_context) && <div className="fade-up" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+                  <SectorPrimer context={(data.analysis?.context ?? data.sector_context)!} expanded />
+                  <KeyIndicators context={(data.analysis?.context ?? data.sector_context)!} />
+                  <SectorTimeline context={(data.analysis?.context ?? data.sector_context)!} />
                 </div>}
                 {allTrackedCountsZero ? <div className="results-card results-coverage-notes" style={{ padding: '12px 16px', fontSize: 12, lineHeight: 1.6, color: 'var(--ink-soft)' }}>
                   <strong>Coverage notes:</strong> Tracked deals: {data.stats.count_90d} · Media: {data.stats.media_mentions_90d ?? 0} · Filings: {data.filing_items?.length ?? 0} · Policy: {policyItemsCount} · Startup trackers: {data.startup_items?.length ?? 0}. This reflects tracked coverage, not market activity.
@@ -1752,8 +1754,11 @@ function ResultsContent() {
                   ))}
                 </div>}
                 {isThinData && !allTrackedCountsZero && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
-                  <strong>Coverage notes:</strong> Tracked coverage in the last 90 days: {data.stats.count_90d} deal{data.stats.count_90d === 1 ? '' : 's'} · {data.stats.media_mentions_90d ?? 0} media · {data.filing_items?.length ?? 0} filings · {policyItemsCount} policy items · {data.startup_items?.length ?? 0} startup tracker items. Counts do not represent total market activity.
+                  <strong>Coverage notes:</strong> Tracked coverage in the last 90 days: {pluralize(data.analysis?.counts.core90d ?? data.stats.count_90d, 'deal')} · {pluralize(data.stats.media_mentions_90d ?? 0, 'media item')} · {pluralize(data.filing_items?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.startup_items?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
                 </div>}
+                {data.analysis && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
+                  Deal direction · {data.analysis.classification.direction} · {data.analysis.classification.strength} evidence
+                </p>}
                 {thematicStageRow}
                 <section className="results-card" aria-label="What would change this call" style={{ padding: '14px 16px', marginTop: 10 }}>
                   <div className="mini-label" style={{ marginBottom: 9 }}>WHAT WOULD CHANGE THIS CALL</div>
@@ -1894,6 +1899,7 @@ function ResultsContent() {
                             </div>
                           ))}
                         </div>
+                        {(data.buyer_names?.length ?? 0) > 0 && <p style={{ margin: '8px 0 0', fontSize: 11, color: 'var(--ink-soft)' }}>Named investors/acquirers in the tracked set: {data.buyer_names?.join(', ')}.</p>}
                         {(() => {
                           const entries = Object.entries(data.buyer_composition || {})
                           const top = entries.sort((a, b) => b[1] - a[1])[0]
@@ -1912,7 +1918,7 @@ function ResultsContent() {
                     )}
                   </div>}
                   {/* Why Premia Thinks This */}
-                  {data.why_bullets && data.why_bullets.length > 0 && (
+                  {!isThinData && data.why_bullets && data.why_bullets.length > 0 && (
                     <div className="results-evidence-group" style={{ marginTop: 8, gridColumn: '1 / -1' }}>
                       <div className="mono" style={{ fontSize: 10, letterSpacing: '.12em', color: 'var(--results-lavender)', marginBottom: 9 }}>WHY PREMIA THINKS THIS</div>
                       <div className="results-evidence-grid" style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
@@ -2069,7 +2075,7 @@ function ResultsContent() {
               <SkeletonEvidence />
             ) : null}
 
-            {!isThinData && data?.sector_context?.primer.length ? <SectorPrimer context={data.sector_context} /> : null}
+            {!isThinData && (data?.analysis?.context ?? data?.sector_context)?.primer.length ? <SectorPrimer context={(data.analysis?.context ?? data.sector_context)!} /> : null}
 
           </div>
         )}

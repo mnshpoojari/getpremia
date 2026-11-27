@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import type { MarketContextResult } from './marketContext'
+import { relevanceScore } from '../analysis/core'
 
 export type ContextSource = { title: string; url: string; source: string; date: string; content?: string }
 export type PrimerClaim = { text: string; sourceIds: number[] }
@@ -9,7 +10,7 @@ type ContextPolicyItem = { title: string; url: string; published_date: string; s
 type ContextLaneItem = ContextPolicyItem
 export type SectorContext = {
   primer: PrimerSection[]
-  sources: { id: number; title: string; url: string; source: string; date: string }[]
+  sources: { id: number; title: string; url: string; source: string; date: string; content?: string }[]
   timeline: ContextTimelineItem[]
   searchSummary: string
   searchedSteps: string[]
@@ -122,6 +123,26 @@ function queryProfile(sector: string, geography: string, query = '') {
   return { synonyms, policy }
 }
 
+function isRelevantContextItem(item: { title: string; content?: string }, sector: string, geography: string, query: string) {
+  // A search query returning an item is not evidence that the item is relevant.
+  // Require both sector and geography signals in the item itself before any
+  // source can enter the primer, timeline, or citation list.
+  const resolvedGeography = researchGeography(geography, query)
+  const result = relevanceScore(item.title, item.content ?? '', sector, resolvedGeography)
+  return result.accepted
+}
+
+function sanitizeCachedContext(context: SectorContext, sector: string, geography: string, query: string): SectorContext {
+  const sources = context.sources.filter(source => isRelevantContextItem(source, sector, geography, query))
+  const allowedIds = new Set(sources.map(source => source.id))
+  const primer = context.primer.map(section => ({
+    ...section,
+    claims: section.claims.filter(claim => claim.sourceIds.some(id => allowedIds.has(id)) && isRelevantContextItem({ title: claim.text }, sector, geography, query)),
+  })).filter(section => section.claims.length > 0)
+  const timeline = context.timeline.filter(item => item.tier === 'Tracked deal' || isRelevantContextItem(item, sector, geography, query))
+  return { ...context, primer, sources, timeline }
+}
+
 function localQueriesFor(sector: string, geography: string, query = '') {
   const base = REGIONAL_QUERIES[geography.toLowerCase()] ?? []
   const normalized = sector.toLowerCase()
@@ -167,11 +188,13 @@ async function cacheContext(sector: string, geography: string, result: SectorCon
 
 async function buildPrimer(sector: string, geography: string, market: MarketContextResult | null, newsSources: ContextSource[]): Promise<PrimerSection[]> {
   const datedSources = [
-    ...primerSources(market).filter(source => source.date && source.url),
+    ...primerSources(market, sector, geography).filter(source => source.date && source.url),
     ...newsSources.filter(source => source.date && source.url && source.content).map(source => ({ ...source, content: source.content ?? '' })),
-  ].filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index).slice(0, 18).map((source, index) => ({ ...source, id: index + 1 }))
+  ].filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
+    .filter(source => isRelevantContextItem(source, sector, geography, `${sector} ${geography}`))
+    .slice(0, 18).map((source, index) => ({ ...source, id: index + 1 }))
   if (datedSources.length < 2 || !process.env.GEMINI_API_KEY) return []
-  const instructions = `Write a factual, cited sector primer for ${sector} in ${geography}. Use only the dated source excerpts and benchmark values below. Return JSON only: {"sections":[{"key":"what_it_is|size_and_growth|structure|activity|drivers|risks|regulation|short_term_outlook","title":"...","claims":[{"text":"one concise factual sentence","sourceIds":[1]}]}]}. Aim for at least four sections when the sources support them. Include what happened in the last 12 months and a cautious short-term outlook based only on dated, sourced drivers, constraints and announced plans; label conditional outlook as a scenario, never as a prediction. Every claim must cite one or more valid sourceIds. If geography is a multi-country region, include country-level activity only when a supplied source supports it. Do not infer from missing data, estimate values, or state a trend without direct evidence. Never call a sector quiet or inactive. Omit unsupported claims.
+  const instructions = `Write a factual, cited sector primer for ${sector} in ${geography}. Use only the dated, relevance-checked source excerpts and benchmark values below. Return JSON only: {"sections":[{"key":"what_it_is|size_and_growth|structure|activity|drivers|risks|regulation|short_term_outlook","title":"...","claims":[{"text":"one concise factual sentence","sourceIds":[1]}]}]}. Keep sections distinct and do not repeat claims. Attribute each claim in its wording (for example, "According to [publisher], ..."). Aim for at least four sections when the sources support them. Include what happened in the last 12 months and a cautious short-term outlook based only on dated, sourced drivers, constraints and announced plans; label conditional outlook as a scenario, never as a prediction. Every claim must cite one or more valid sourceIds. If geography is a multi-country region, include country-level activity only when a supplied source supports it. Do not infer from missing data, estimate values, or state a trend without direct evidence. Never call a sector quiet or inactive. Omit unsupported claims.
 
 Benchmarks (use only when the corresponding source excerpt supports it): ${JSON.stringify(datedSources.filter(source => source.title === 'Market size benchmark' || source.title === 'CAGR benchmark').map(source => ({ id: source.id, title: source.title, date: source.date, source: source.source, excerpt: source.content })))}
 Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, date: s.date, title: s.title, excerpt: (s.content ?? '').slice(0, 600) })))} `
@@ -186,10 +209,16 @@ Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, d
       ])
       const raw = response.response.text().replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
       const parsed = JSON.parse(raw) as { sections?: PrimerSection[] }
+      const seenClaims = new Set<string>()
       sections = (parsed.sections ?? []).map(section => ({
         key: section.key,
         title: section.title,
-        claims: (section.claims ?? []).filter(claim => claim.text && !/\b(?:quiet|inactive)\b/i.test(claim.text) && claim.sourceIds?.length && claim.sourceIds.every(id => Number.isInteger(id) && id >= 1 && id <= datedSources.length)).slice(0, 4),
+        claims: (section.claims ?? []).filter(claim => {
+          const signature = String(claim.text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+          if (!signature || seenClaims.has(signature) || /\b(?:quiet|inactive)\b/i.test(claim.text) || !claim.sourceIds?.length || !claim.sourceIds.every(id => Number.isInteger(id) && id >= 1 && id <= datedSources.length)) return false
+          seenClaims.add(signature)
+          return true
+        }).slice(0, 4),
       })).filter(section => section.claims.length > 0 && ['what_it_is', 'size_and_growth', 'structure', 'activity', 'drivers', 'risks', 'regulation', 'short_term_outlook'].includes(section.key)).slice(0, 8)
       if (sections.length >= 4) break
     }
@@ -215,7 +244,7 @@ async function fetchIndicators(geography: string, sector: string) {
         ? [{ code: 'EG.ELC.RNEW.ZS', label: 'Renewable electricity (% of total)' }, { code: 'EG.FEC.RNEW.ZS', label: 'Renewable energy (% of total use)' }, { code: 'EG.USE.ELEC.KH.PC', label: 'Electricity use per capita' }]
         : /\b(?:ai|artificial intelligence)\b/i.test(sector)
           ? [{ code: 'GB.XPD.RSDV.GD.ZS', label: 'Research and development expenditure (% of GDP)' }, { code: 'IT.NET.USER.ZS', label: 'Internet use (% of population)' }, { code: 'NY.GDP.MKTP.CD', label: 'GDP (current US$)' }]
-          : [{ code: 'NY.GDP.MKTP.CD', label: 'GDP (current US$)' }, { code: 'NE.TRD.GNFS.ZS', label: 'Trade (% of GDP)' }, { code: 'IT.NET.USER.ZS', label: 'Internet use (% of population)' }]
+          : []
   const results = await Promise.all(definitions.map(async item => {
     try {
       const response = await fetch(`https://api.worldbank.org/v2/country/${countryCodes.join(';')}/indicator/${item.code}?format=json&per_page=100&date=2015:2026`, { signal: AbortSignal.timeout(2200), next: { revalidate: 86400 } })
@@ -227,7 +256,7 @@ async function fetchIndicators(geography: string, sector: string) {
         if (!row || row.value == null) return null
         const value = item.code === 'NY.GDP.MKTP.CD' || item.code === 'MS.MIL.XPND.CD' || item.code === 'TX.VAL.MRCH.CD.WT'
           ? `$${(row.value / 1e9).toFixed(1)}bn`
-          : item.code === 'EG.USE.ELEC.KH.PC' ? `${row.value.toLocaleString()} kWh/person` : `${row.value.toFixed(1)}${item.code === 'LP.LPI.OVRL.XQ' ? ' / 5' : '%'}`
+          : item.code === 'EG.USE.ELEC.KH.PC' ? `${row.value.toLocaleString()} kWh/person` : `${Number.isInteger(row.value) ? row.value : row.value.toFixed(1)}${item.code === 'LP.LPI.OVRL.XQ' ? ' / 5' : '%'}`
         return { countryName: row.country?.value ?? code, value, year: row.date }
       }).filter((row): row is NonNullable<typeof row> => row !== null)
       if (!values.length) return null
@@ -260,6 +289,7 @@ export async function getSectorContext(params: {
   query?: string
   market: MarketContextResult | null
   trackedDeals: { title: string; url: string; published_date: string; source: string }[]
+  regionalDeals?: { title: string; url: string; published_date: string; source: string }[]
   policyItems?: ContextPolicyItem[]
   filingItems?: ContextLaneItem[]
   startupItems?: ContextLaneItem[]
@@ -268,13 +298,15 @@ export async function getSectorContext(params: {
   const profile = queryProfile(params.sector, searchGeography, params.query)
   const cached = await cachedContext(params.sector, searchGeography)
   if (cached) {
+    const safeCached = sanitizeCachedContext(cached, params.sector, searchGeography, params.query ?? '')
     const nowMs = Date.now() - 2 * 365 * 24 * 60 * 60 * 1000
     const tracked = params.trackedDeals.filter(item => new Date(item.published_date).getTime() >= nowMs).map(item => ({ title: item.title, url: item.url, source: item.source || hostName(item.url), date: item.published_date.slice(0, 10), tier: 'Tracked deal' as const }))
+    const regionalDeals = (params.regionalDeals ?? []).filter(item => new Date(item.published_date).getTime() >= nowMs).map(item => ({ title: item.title, url: item.url, source: item.source || hostName(item.url), date: item.published_date.slice(0, 10), tier: 'Regional context' as const, tag: 'Regional deal' }))
     const policy = (params.policyItems ?? []).filter(item => item.title && item.url && item.source && Number.isFinite(new Date(item.published_date).getTime())).map(item => ({ title: item.title, url: item.url, source: item.source, date: item.published_date.slice(0, 10), tier: 'Regional context' as const, tag: item.tag || classifyPolicy(item.title) }))
     const laneItems = [...(params.filingItems ?? []).map(item => ({ ...item, tag: 'Filing' })), ...(params.startupItems ?? []).map(item => ({ ...item, tag: 'Startup tracker' }))]
       .filter(item => item.title && item.url && item.source && Number.isFinite(new Date(item.published_date).getTime()))
       .map(item => ({ title: item.title, url: item.url, source: item.source, date: item.published_date.slice(0, 10), tier: 'Regional context' as const, tag: item.tag }))
-    return { ...cached, timeline: [...tracked, ...policy, ...laneItems, ...cached.timeline.filter(item => item.tier !== 'Tracked deal')].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15) }
+    return { ...safeCached, timeline: [...tracked, ...regionalDeals, ...policy, ...laneItems, ...safeCached.timeline.filter(item => item.tier !== 'Tracked deal')].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15) }
   }
 
   const steps: string[] = ['tracked sources (90d)']
@@ -372,16 +404,20 @@ export async function getSectorContext(params: {
     const date = new Date(item.published_date).getTime()
     return Number.isFinite(date) && date >= oldestAllowed && date <= now.getTime()
   }).map(item => ({ title: item.title, url: item.url, source: item.source || hostName(item.url), date: item.published_date.slice(0, 10), tier: 'Tracked deal' }))
-  const timelineNews: ContextTimelineItem[] = news.filter(item => {
+  const regionalDeals: ContextTimelineItem[] = (params.regionalDeals ?? []).filter(item => {
+    const date = new Date(item.published_date).getTime()
+    return Boolean(item.title && item.url && date >= oldestAllowed && date <= now.getTime())
+  }).map(item => ({ title: item.title, url: item.url, source: item.source || hostName(item.url), date: item.published_date.slice(0, 10), tier: 'Regional context', tag: 'Regional deal' }))
+  const timelineNews: ContextTimelineItem[] = news.filter(item => isRelevantContextItem(item, params.sector, searchGeography, params.query ?? '')).filter(item => {
     const date = new Date(item.date).getTime()
     return Number.isFinite(date) && date >= oldestAllowed && date <= now.getTime()
   }).slice(0, 12).map(item => ({ ...item, tier: item.tier ?? 'Regional context', tag: item.tag ?? (/policy|budget|government|ministry|regulation|procurement|port|infrastructure/i.test(item.title) ? classifyPolicy(item.title) : item.tier ?? 'Regional context') }))
 
-  const policyTimeline: ContextTimelineItem[] = (params.policyItems ?? []).filter(item => item.title && item.url && item.source && Number.isFinite(new Date(item.published_date).getTime()))
+  const policyTimeline: ContextTimelineItem[] = (params.policyItems ?? []).filter(item => item.title && item.url && item.source && isRelevantContextItem(item, params.sector, searchGeography, params.query ?? '') && Number.isFinite(new Date(item.published_date).getTime()))
     .map(item => ({ title: item.title, url: item.url, source: item.source, date: item.published_date.slice(0, 10), tier: 'Regional context', tag: item.tag || classifyPolicy(item.title) }))
 
   const laneTimeline: ContextTimelineItem[] = [...(params.filingItems ?? []).map(item => ({ ...item, tag: 'Filing' })), ...(params.startupItems ?? []).map(item => ({ ...item, tag: 'Startup tracker' }))]
-    .filter(item => item.title && item.url && item.source && Number.isFinite(new Date(item.published_date).getTime()))
+    .filter(item => item.title && item.url && item.source && isRelevantContextItem(item, params.sector, searchGeography, params.query ?? '') && Number.isFinite(new Date(item.published_date).getTime()))
     .map(item => ({ title: item.title, url: item.url, source: item.source, date: item.published_date.slice(0, 10), tier: 'Regional context', tag: item.tag }))
 
   const contextSources = params.market?.research_sources ?? []
@@ -399,16 +435,16 @@ export async function getSectorContext(params: {
   const searchSummary = `Searched: ${steps.join(', ')}. Found ${laneTag}.${searchedQueryCount ? ` ${searchedQueryCount} free RSS queries.` : ''}`
   const sources = [...primerSources(params.market).filter(source => source.date && source.url), ...newsSources.filter(source => source.date && source.url && source.content)]
     .filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
-    .slice(0, 18).map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date as string }))
-  const result = { primer, sources, timeline: [...tracked, ...timelineNews, ...policyTimeline, ...laneTimeline].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15), searchSummary, searchedSteps: steps, indicators }
+    .slice(0, 18).map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date as string, content: source.content }))
+  const result = { primer, sources, timeline: [...tracked, ...regionalDeals, ...timelineNews, ...policyTimeline, ...laneTimeline].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15), searchSummary, searchedSteps: steps, indicators }
   void cacheContext(params.sector, searchGeography, result)
   return result
 }
 
-export function primerSources(market: MarketContextResult | null) {
+export function primerSources(market: MarketContextResult | null, sector = '', geography = '') {
   const rows = [...(market?.research_sources ?? [])]
-  if (market?.market_size.value != null && market.market_size.source_url) rows.push({ title: 'Market size benchmark', url: market.market_size.source_url, source: market.market_size.source_name ?? hostName(market.market_size.source_url), date: market.market_size.year ? String(market.market_size.year) : null, content: `${market.market_size.value} billion USD market size for ${market.market_size.geography_scope ?? 'the stated geography'}` })
-  if (market?.cagr.value != null && market.cagr.source_url) rows.push({ title: 'CAGR benchmark', url: market.cagr.source_url, source: market.cagr.source_name ?? hostName(market.cagr.source_url), date: market.cagr.period ?? null, content: `${market.cagr.value}% CAGR over ${market.cagr.period ?? 'the stated period'} for ${market.cagr.geography_scope ?? 'the stated geography'}` })
+  if (market?.market_size.value != null && market.market_size.source_url) rows.push({ title: 'Market size benchmark', url: market.market_size.source_url, source: market.market_size.source_name ?? hostName(market.market_size.source_url), date: market.market_size.year ? String(market.market_size.year) : null, content: `${sector} market size: ${market.market_size.value} billion USD for ${market.market_size.geography_scope ?? geography ?? 'the stated geography'}` })
+  if (market?.cagr.value != null && market.cagr.source_url) rows.push({ title: 'CAGR benchmark', url: market.cagr.source_url, source: market.cagr.source_name ?? hostName(market.cagr.source_url), date: market.cagr.period ?? null, content: `${sector} CAGR: ${market.cagr.value}% over ${market.cagr.period ?? 'the stated period'} for ${market.cagr.geography_scope ?? geography ?? 'the stated geography'}` })
   return rows.filter(source => source.date && source.url).map((source, index) => ({ id: index + 1, ...source, date: source.date as string }))
 }
 
@@ -418,11 +454,11 @@ export function fallbackSectorContext(params: {
   market: MarketContextResult | null
   trackedDeals: { title: string; url: string; published_date: string; source: string }[]
 }): SectorContext {
-  const sources = primerSources(params.market)
+  const sources = primerSources(params.market, params.sector, params.geography)
     .filter(source => source.date && /\b20\d{2}(?:\s*[-–]\s*20\d{2})?\b/.test(source.date) && source.url)
     .filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
     .slice(0, 18)
-    .map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date }))
+    .map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date, content: source.content }))
   const sections: PrimerSection[] = []
   const size = params.market?.market_size
   const sizeSource = sources.find(source => source.title === 'Market size benchmark')
