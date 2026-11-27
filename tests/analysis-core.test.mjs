@@ -86,6 +86,7 @@ test('classification is deterministic across 90-day, historical and widened tier
   assert.equal(classifyAnalysis({ core90d: 0, core12m: 1 }).direction, 'Early signal (limited data)')
   assert.equal(classifyAnalysis({ core90d: 0, widenedSector12m: 2 }).scope, 'widened-sector-12m')
   assert.equal(classifyAnalysis({ core90d: 0, regional12m: 1 }).scope, 'regional-12m')
+  assert.equal(classifyAnalysis({ core90d: 0, regional12m: 1 }).direction, 'Insufficient Data')
   assert.equal(classifyAnalysis({ core90d: 0, regionalDeals12m: 1 }).scope, 'regional-deals-12m')
   assert.equal(classifyAnalysis({ core90d: 0, adjacent12m: 1 }).scope, 'adjacent-12m')
   assert.equal(classifyAnalysis({ core90d: 2, corePrior90d: 1, coreSources: 2 }).direction, 'Accelerating')
