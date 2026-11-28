@@ -1,8 +1,9 @@
-import { GoogleGenerativeAI } from '@google/generative-ai'
 import type { MarketContextResult } from './marketContext'
 import { relevanceScore } from '../analysis/core'
+import { callAnalysisModel, MODELS } from '../thesis/config'
 
-export type ContextSource = { title: string; url: string; source: string; date: string; content?: string }
+export type ContextSource = { id?: number; title: string; url: string; source: string; date: string; content?: string }
+type IdentifiedContextSource = Omit<ContextSource, 'id'> & { id: number }
 export type PrimerClaim = { text: string; sourceIds: number[] }
 export type PrimerSection = { key: string; title: string; claims: PrimerClaim[] }
 export type ContextTimelineItem = ContextSource & { tier: 'Tracked deal' | 'Regional context' | 'Adjacent context'; tag?: string }
@@ -10,7 +11,7 @@ type ContextPolicyItem = { title: string; url: string; published_date: string; s
 type ContextLaneItem = ContextPolicyItem
 export type SectorContext = {
   primer: PrimerSection[]
-  sources: { id: number; title: string; url: string; source: string; date: string; content?: string }[]
+  sources: IdentifiedContextSource[]
   timeline: ContextTimelineItem[]
   searchSummary: string
   searchedSteps: string[]
@@ -186,47 +187,62 @@ async function cacheContext(sector: string, geography: string, result: SectorCon
   } catch { /* cache is an optimization; search results remain usable */ }
 }
 
-async function buildPrimer(sector: string, geography: string, market: MarketContextResult | null, newsSources: ContextSource[]): Promise<PrimerSection[]> {
-  const datedSources = [
+function collectPrimerSources(sector: string, geography: string, market: MarketContextResult | null, newsSources: ContextSource[]): IdentifiedContextSource[] {
+  return [
     ...primerSources(market, sector, geography).filter(source => source.date && source.url),
     ...newsSources.filter(source => source.date && source.url && source.content).map(source => ({ ...source, content: source.content ?? '' })),
   ].filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
     .filter(source => isRelevantContextItem(source, sector, geography, `${sector} ${geography}`))
     .slice(0, 18).map((source, index) => ({ ...source, id: index + 1 }))
-  if (datedSources.length < 2 || !process.env.GEMINI_API_KEY) return []
+}
+
+async function buildPrimer(sector: string, geography: string, market: MarketContextResult | null, datedSources: IdentifiedContextSource[]): Promise<PrimerSection[]> {
+  if (datedSources.length === 0) return deterministicPrimer(sector, geography, market, datedSources)
   const instructions = `Write a factual, cited sector primer for ${sector} in ${geography}. Use only the dated, relevance-checked source excerpts and benchmark values below. Return JSON only: {"sections":[{"key":"what_it_is|size_and_growth|structure|activity|drivers|risks|regulation|short_term_outlook","title":"...","claims":[{"text":"one concise factual sentence","sourceIds":[1]}]}]}. Keep sections distinct and do not repeat claims. Attribute each claim in its wording (for example, "According to [publisher], ..."). Aim for at least four sections when the sources support them. Include what happened in the last 12 months and a cautious short-term outlook based only on dated, sourced drivers, constraints and announced plans; label conditional outlook as a scenario, never as a prediction. Every claim must cite one or more valid sourceIds. If geography is a multi-country region, include country-level activity only when a supplied source supports it. Do not infer from missing data, estimate values, or state a trend without direct evidence. Never call a sector quiet or inactive. Omit unsupported claims.
 
 Benchmarks (use only when the corresponding source excerpt supports it): ${JSON.stringify(datedSources.filter(source => source.title === 'Market size benchmark' || source.title === 'CAGR benchmark').map(source => ({ id: source.id, title: source.title, date: source.date, source: source.source, excerpt: source.content })))}
 Sources: ${JSON.stringify(datedSources.map(s => ({ id: s.id, source: s.source, date: s.date, title: s.title, excerpt: (s.content ?? '').slice(0, 600) })))} `
   try {
-    const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: 'gemini-2.5-flash-lite' })
-    let sections: PrimerSection[] = []
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const prompt = `${instructions}\n${attempt ? `The previous draft had ${sections.length} valid sections. Retry to provide four supported sections if possible; omit unsupported claims.\n` : ''}`
-      const response = await Promise.race([
-        model.generateContent(prompt),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('primer timeout')), 4500)),
-      ])
-      const raw = response.response.text().replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
-      const parsed = JSON.parse(raw) as { sections?: PrimerSection[] }
-      const seenClaims = new Set<string>()
-      sections = (parsed.sections ?? []).map(section => ({
-        key: section.key,
-        title: section.title,
-        claims: (section.claims ?? []).filter(claim => {
-          const signature = String(claim.text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-          if (!signature || seenClaims.has(signature) || /\b(?:quiet|inactive)\b/i.test(claim.text) || !claim.sourceIds?.length || !claim.sourceIds.every(id => Number.isInteger(id) && id >= 1 && id <= datedSources.length)) return false
-          seenClaims.add(signature)
-          return true
-        }).slice(0, 4),
-      })).filter(section => section.claims.length > 0 && ['what_it_is', 'size_and_growth', 'structure', 'activity', 'drivers', 'risks', 'regulation', 'short_term_outlook'].includes(section.key)).slice(0, 8)
-      if (sections.length >= 4) break
-    }
-    return sections
+    const raw = (await callAnalysisModel(MODELS.relevance, instructions, { label: 'primer', timeoutMs: 2_500, json: true })).replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
+    const parsed = JSON.parse(raw) as { sections?: PrimerSection[] }
+    const seenClaims = new Set<string>()
+    const sections = (parsed.sections ?? []).map(section => ({
+      key: section.key,
+      title: section.title,
+      claims: (section.claims ?? []).filter(claim => {
+        const signature = String(claim.text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+        if (!signature || seenClaims.has(signature) || /\b(?:quiet|inactive)\b/i.test(claim.text) || !claim.sourceIds?.length || !claim.sourceIds.every(id => Number.isInteger(id) && id >= 1 && id <= datedSources.length)) return false
+        seenClaims.add(signature)
+        return true
+      }).slice(0, 4),
+    })).filter(section => section.claims.length > 0 && ['what_it_is', 'size_and_growth', 'structure', 'activity', 'drivers', 'risks', 'regulation', 'short_term_outlook'].includes(section.key)).slice(0, 8)
+    return sections.length ? sections : deterministicPrimer(sector, geography, market, datedSources)
   } catch (error) {
     console.warn('[sector-primer] unavailable:', error instanceof Error ? error.message : String(error))
-    return []
+    return deterministicPrimer(sector, geography, market, datedSources)
   }
+}
+
+function deterministicPrimer(sector: string, geography: string, market: MarketContextResult | null, sources: IdentifiedContextSource[]): PrimerSection[] {
+  const sections: PrimerSection[] = []
+  const size = market?.market_size
+  const sizeSource = sources.find(source => source.title === 'Market size benchmark')
+  if (size?.value != null && sizeSource) sections.push({
+    key: 'size_and_growth', title: 'Size and growth',
+    claims: [{ text: `A published benchmark reports a ${sector} market size of USD ${size.value.toFixed(1)}bn for ${size.geography_scope ?? geography} in ${size.year ?? 'its reported year'} (${sizeSource.source}, ${sizeSource.date}).`, sourceIds: [sizeSource.id] }],
+  })
+  const growth = market?.cagr
+  const growthSource = sources.find(source => source.title === 'CAGR benchmark')
+  if (growth?.value != null && growthSource) sections.push({
+    key: 'short_term_outlook', title: 'Published growth outlook',
+    claims: [{ text: `${growthSource.source} reports a ${growth.value.toFixed(1)}% CAGR for ${sector} in ${growth.geography_scope ?? geography} over ${growth.period ?? 'the stated period'} (${growthSource.date}); this is a market forecast, not tracked deal momentum.`, sourceIds: [growthSource.id] }],
+  })
+  const recentClaims = sources.filter(source => source.content?.trim()).slice(0, 4).map(source => {
+    const excerpt = String(source.content).replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, 280).replace(/[.!?]+$/, '')
+    return { text: `${sector} in ${geography}: according to ${source.source} (${source.date}), ${excerpt}.`, sourceIds: [source.id] }
+  }).filter(claim => claim.text.length > 60)
+  if (recentClaims.length) sections.push({ key: 'activity', title: 'What the dated sources report', claims: recentClaims })
+  return sections
 }
 
 async function fetchIndicators(geography: string, sector: string) {
@@ -425,17 +441,15 @@ export async function getSectorContext(params: {
   if (params.filingItems?.length) steps.push('exchange filings')
   if (params.startupItems?.length) steps.push('startup funding trackers')
   const newsSources = [...timelineNews, ...policyTimeline, ...laneTimeline].map(item => ({ title: item.title, url: item.url, source: item.source, date: item.date, content: item.content }))
+  const sources = collectPrimerSources(params.sector, searchGeography, params.market, newsSources)
   const [primer, indicators] = await Promise.all([
-    buildPrimer(params.sector, searchGeography, params.market, newsSources),
+    buildPrimer(params.sector, searchGeography, params.market, sources),
     fetchIndicators(searchGeography, params.sector),
   ])
   if (indicators.length) steps.push('public indicators')
   const externalCount = timelineNews.length + policyTimeline.length + laneTimeline.length
   const laneTag = externalCount ? `${externalCount} regional/adjacent items` : 'no regional/adjacent items'
   const searchSummary = `Searched: ${steps.join(', ')}. Found ${laneTag}.${searchedQueryCount ? ` ${searchedQueryCount} free RSS queries.` : ''}`
-  const sources = [...primerSources(params.market).filter(source => source.date && source.url), ...newsSources.filter(source => source.date && source.url && source.content)]
-    .filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
-    .slice(0, 18).map((source, index) => ({ id: index + 1, title: source.title, url: source.url, source: source.source, date: source.date as string, content: source.content }))
   const result = { primer, sources, timeline: [...tracked, ...regionalDeals, ...timelineNews, ...policyTimeline, ...laneTimeline].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15), searchSummary, searchedSteps: steps, indicators }
   void cacheContext(params.sector, searchGeography, result)
   return result

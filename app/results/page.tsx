@@ -24,88 +24,28 @@ function useIsMobile(breakpoint = 700) {
   return isMobile
 }
 
-interface AnalyseResult {
-  analysis?: {
-    query: { sector: string; geography: string; scope: string; sub_sector: string; original: string; provided_terms: string[] }
-    evidence: { core90d: number; core180d: number; core12m: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; corePrior90d: number; coreSources: number }
-    counts: { core90d: number; core180d: number; core12m: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; dealSources: number; mediaItems90d: number }
-    classification: { direction: string; strength: string; scope: string; widenedCount: number; rule: string; scopeLabel: string }
-    rules: Record<string, number>
-    context?: SectorContext & { items: SectorContext['timeline'] }
-  }
-  low_data_mode: boolean
-  signal_thresholds?: { MIN_DEALS_FOR_DIRECTIONAL: number; MIN_DEALS_FOR_STAGE: number; MIN_SOURCES_FOR_STAGE: number; MIN_ACTIVE_MONTHS: number; MIN_CONFIDENCE_FOR_STAGE: number }
-  sector?: string
-  geography?: string
-  consensus: { state: string; colour: string; explanation: string }
-  signal_assessment?: {
-    verdict: string
-    badge: string
-    confidence: number
-    displayNote: string | null
-    showRawVerdict: boolean
-  }
-  chart_data: { month: string; deal_count: number; partial?: boolean }[]
-  deal_tape: { title: string; url: string; published_date: string; source: string; tag?: string; value?: number | null; deal_value?: number | null; buyer_name?: string | null; target_name?: string | null; target_geography?: string | null; target_sector?: string | null; investor_geography?: string | null; sub_themes?: string[] }[]
-  policy_items?: { title: string; url: string; published_date: string; source: string; tag?: string }[]
-  filing_items?: { title: string; url: string; published_date: string; source: string; tag?: string }[]
-  startup_items?: { title: string; url: string; published_date: string; source: string; tag?: string }[]
-  stats: {
-    count_30d: number
-    count_90d: number
-    count_365d?: number
-    count_chart_12m?: number
-    average_monthly_12m?: number
-    longest_quiet_gap_months?: number
-    window_disagreement?: string | null
-    active_months?: number
-    media_sources: number
-    media_30d: number
-    media_mentions_90d?: number
-    items_tracked?: number
-    expansion_description?: string | null
-    source_count?: number
-    source_names?: string[]
-    deal_source_names?: string[]
-    narrative_source_names?: string[]
-    lane_counts?: { deals: number; media: number; filings: number; policy: number; startup_trackers: number }
-    analysis_as_of: string
-    data_volume?: number
-    distinct_deal_source_count?: number
-    distinct_narrative_source_count?: number
-    feed_health_summary?: {
-      feed_url: string
-      consecutive_failures: number
-      region: string | null
-      sector: string | null
-      feed_role: string | null
-    }[]
-    velocity_ratio: number
-    signal_gap: number | null
-    confidence: 'high' | 'medium' | 'low'
-  }
-  premia_score?: number
-  signal_tier?: string
-  deal_momentum?: number
-  narrative_velocity_score?: number
-  signal_strength?: 'Weak' | 'Moderate' | 'Dense'
-  why_bullets?: string[]
-  buyer_composition?: Record<string, number>
-  buyer_counts?: Record<string, number>
-  buyer_sample_count?: number
-  buyer_names?: string[]
-  three_things?: string[]
-  scenario_triggers?: { event: string; likelyImpact: string }[]
-  premia_read: string
-  thematic_stage: { stage: string; meaning: string }
-  narrative_velocity: { ratio: number; label: string; description: string }
-  thesis: string
-  thesis_sources?: ThesisSource[]
-  thesis_inputs?: Record<string, unknown>
-  evidence: { title: string; url: string; published_date: string; source: string; isTranslated?: boolean }[]
-  market_context: MarketContextResult | null
-  sector_context?: SectorContext | null
+interface Analysis {
+  query: { sector: string; geography: string; scope: string; sub_sector: string; original: string; provided_terms: string[] }
+  evidence: { core90d: number; core180d: number; core12m: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; corePrior90d: number; coreSources: number; itemsPassingRelevance: number }
+  counts: { core30d: number; core90d: number; core180d: number; core12m: number; core12mChart: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; dealSources: number; mediaItems30d: number; mediaItems90d: number; activeMonths: number; sourceCount: number; mediaSources: number; totalItemsTracked: number }
+  classification: { direction: string; strength: string; scope: string; widenedCount: number; rule: string; scopeLabel: string; tier: string; lowDataMode: boolean; consensus: { state: string; colour: string; explanation: string }; assessment: { verdict: string; badge: string; confidence: number; displayNote: string | null; showRawVerdict: boolean }; thematicStage: { stage: string; meaning: string } }
+  rules: Record<string, number>
+  thresholds: { MIN_DEALS_FOR_DIRECTIONAL: number; MIN_DEALS_FOR_STAGE: number; MIN_SOURCES_FOR_STAGE: number; MIN_ACTIVE_MONTHS: number; MIN_CONFIDENCE_FOR_STAGE: number }
+  context: SectorContext & { items: SectorContext['timeline'] }
+  note?: string | null
+  coverage: { sourceNames: string[]; dealSourceNames: string[]; mediaSourceNames: string[]; dealPublisherCount: number; mediaPublisherCount: number; feedHealth: { feed_url: string; consecutive_failures: number; region: string | null; sector: string | null; feed_role: string | null }[]; lanes: { deals: number; media: number; filings: number; policy: number; startupTrackers: number } }
+  metrics: { averageMonthly12m: number; longestQuietGapMonths: number; windowDisagreement: string | null; analysisAsOf: string; expansionDescription: string | null; expansionTimedOut: boolean; velocityRatio: number; signalGap: number | null; showSignalGap: boolean; showDealTrend: boolean; evidenceConfidence: 'high' | 'medium' | 'low'; signalWindowLabel: string; contextWindowLabel: string; narrativeVelocity: { ratio: number; label: string; description: string }; premiaScore: number; dealMomentum: number | null; narrativeVelocityScore: number; signalStrength: 'Weak' | 'Moderate' | 'Dense' }
+  deals: { chart: { month: string; deal_count: number; partial?: boolean }[]; tape: DealTapeItem[]; policy: LaneItem[]; filings: LaneItem[]; startupTrackers: LaneItem[] }
+  market: MarketContextResult | null
+  sources: { evidence: EvidenceItem[] }
+  narrative: { premiaRead: string; fullAnalysis: string; fullAnalysisSources: ThesisSource[]; fullAnalysisInputs?: Record<string, unknown>; why: string[]; threeThings: string[]; scenarioTriggers: { event: string; likelyImpact: string }[] }
+  parties: { buyerComposition?: Record<string, number>; buyerCounts: Record<string, number>; buyerSampleCount: number; buyerNames: string[] }
 }
+
+type DealTapeItem = { title: string; url: string; published_date: string; source: string; tag?: string; value?: number | null; deal_value?: number | null; buyer_name?: string | null; target_name?: string | null; target_geography?: string | null; target_sector?: string | null; investor_geography?: string | null; sub_themes?: string[] }
+type LaneItem = { title: string; url: string; published_date: string; source: string; tag?: string }
+type EvidenceItem = { title: string; url: string; published_date: string; source: string; isTranslated?: boolean }
+
 
 function SectorPrimer({ context, expanded = false }: { context: SectorContext; expanded?: boolean }) {
   return <details open={expanded} className="results-card results-sector-primer" aria-labelledby="sector-primer-title" style={{ padding: '18px 20px' }}>
@@ -1001,8 +941,6 @@ function ActivityChartStats({ data, total12m }: { data: { month: string; deal_co
 }
 
 type DealLane = 'Strategic acquisition' | 'Growth investment' | 'Other'
-type DealTapeItem = AnalyseResult['deal_tape'][number]
-
 const DEAL_LANES: { name: DealLane; color: string }[] = [
   { name: 'Strategic acquisition', color: 'var(--results-sage)' },
   { name: 'Growth investment', color: 'var(--results-growth)' },
@@ -1016,7 +954,7 @@ function dealLane(title: string): DealLane {
   return 'Other'
 }
 
-function ResearchLanePanel({ title, items, empty = 'No items found in this window.' }: { title: string; items: NonNullable<AnalyseResult['filing_items']>; empty?: string }) {
+function ResearchLanePanel({ title, items, empty = 'No items found in this window.' }: { title: string; items: LaneItem[]; empty?: string }) {
   return <section className="results-card" aria-label={title} style={{ padding: '14px 16px' }}>
     <div className="mini-label" style={{ marginBottom: 8 }}>{title}</div>
     {items.length ? <div style={{ display: 'grid', gap: 8 }}>
@@ -1273,8 +1211,8 @@ function ResultsContent() {
   const isMobile = useIsMobile()
   const { user } = useAuth()
   const thesis = searchParams.get('thesis') ?? ''
-  const [data, setData] = useState<AnalyseResult | null>(null)
-  const [peerData, setPeerData] = useState<{ peers: { thesis?: string; deals_90d: number; mentions_90d: number }[]; medians: { deals_90d: number; mentions_90d: number } | null; as_of: string | null } | null>(null)
+  const [data, setData] = useState<Analysis | null>(null)
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [loadingStage, setLoadingStage] = useState(0)
@@ -1329,19 +1267,8 @@ function ResultsContent() {
       observer.observe(node)
     })
     return () => observer.disconnect()
-  }, [revealed, data, peerData])
+  }, [revealed, data])
 
-  useEffect(() => {
-    if (!data?.sector) return
-    const country = data.geography && !['Other', 'Global (no geography specified)'].includes(data.geography) ? data.geography : 'global'
-    const params = new URLSearchParams({ thesis, sector: data.sector, country })
-    let cancelled = false
-    fetch(`/api/theme-snapshots?${params}`)
-      .then(res => res.ok ? res.json() : null)
-      .then(result => { if (!cancelled && result?.peers?.length) setPeerData(result) })
-      .catch(() => {})
-    return () => { cancelled = true }
-  }, [data?.sector, data?.geography, thesis])
 
   // Superscript click: open the card, scroll to the line and briefly highlight it (no animation for reduced motion).
   const openSource = (n: number) => {
@@ -1362,7 +1289,7 @@ function ResultsContent() {
     if (!thesis) { router.push('/app'); return }
     let cancelled = false
     const postJson = (url: string, payload: unknown) =>
-      fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+      fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(55_000) })
 
     const loadThesis = async (inputs: Record<string, unknown>) => {
       setThesisLoading(true)
@@ -1393,15 +1320,20 @@ function ResultsContent() {
         sources = facts.sources
       }
       if (cancelled) return
-      setData(prev => (prev ? { ...prev, thesis: text, thesis_sources: sources } : prev))
+      setData(prev => (prev ? { ...prev, narrative: { ...prev.narrative, fullAnalysis: text, fullAnalysisSources: sources } } : prev))
       setThesisLoading(false)
     }
 
     postJson('/api/analyse', { thesis, skipThesis: true })
-      .then(r => r.json())
+      .then(async r => {
+        const body = await r.json()
+        if (!r.ok) throw new Error(typeof body.detail === 'string' ? body.detail : typeof body.error === 'string' ? body.error : `Analysis request failed (${r.status})`)
+        return body
+      })
       .then(d => {
         if (cancelled) return
-        setData({ ...d, thesis: typeof d.thesis === 'string' ? d.thesis : '' })
+        const analysis = d.analysis as Analysis
+        setData(analysis)
         setLoading(false)
         setRevealed(r => ({ ...r, verdict: true }))
         setTimeout(() => setRevealed(r => ({ ...r, premiaRead: true })), 200)
@@ -1409,7 +1341,7 @@ function ResultsContent() {
         setTimeout(() => setRevealed(r => ({ ...r, market: true })), 760)
         setTimeout(() => setRevealed(r => ({ ...r, narrative: true })), 1100)
         setTimeout(() => setRevealed(r => ({ ...r, evidence: true })), 1440)
-        if (!d.thesis && d.thesis_inputs) void loadThesis(d.thesis_inputs)
+        if (!analysis.narrative.fullAnalysis && analysis.narrative.fullAnalysisInputs) void loadThesis(analysis.narrative.fullAnalysisInputs)
       })
       .catch(e => { if (cancelled) return; setError(e instanceof Error ? e.message : 'Unknown error'); setLoading(false) })
     return () => { cancelled = true }
@@ -1418,10 +1350,10 @@ function ResultsContent() {
   const handlePin = async () => {
     if (!data) return
     const note = {
-      id: crypto.randomUUID(), text: thesis, state: data.consensus.state,
+      id: crypto.randomUUID(), text: thesis, state: data.classification.consensus.state,
       x: 20, y: 30,
       tilt: (Math.random() - 0.5) * 6,
-      deals30: data.stats.count_30d, deals90: data.stats.count_90d, media: data.stats.media_mentions_90d ?? 0,
+      deals30: data.counts.core30d, deals90: data.counts.core90d, media: data.counts.mediaItems90d ?? 0,
     }
     if (user) {
       await supabase.from('user_pins').insert({ ...note, user_id: user.id })
@@ -1436,52 +1368,52 @@ function ResultsContent() {
     setTimeout(() => setPinned(false), 2200)
   }
 
-  const assessment = data?.signal_assessment
-  const direction = data?.analysis?.classification.direction
+  const assessment = data?.classification.assessment
+  const direction = data?.classification.direction
   const displayState = direction === 'Early signal (limited data)' ? 'EARLY SIGNAL (LIMITED DATA)'
     : direction === 'Insufficient Data' ? 'INSUFFICIENT DATA'
-      : assessment?.showRawVerdict === false ? assessment.verdict : data?.consensus.state
+      : assessment?.showRawVerdict === false ? assessment.verdict : data?.classification.consensus.state
   const meta = displayState ? (STATE_META[displayState] ?? STATE_META['QUIET']) : null
   const confColor = !assessment ? 'var(--results-slate)' : assessment.confidence >= 0.8 ? 'var(--results-sage)' : assessment.confidence >= 0.6 ? 'var(--results-gold)' : 'var(--results-slate)'
   const confLabel = assessment?.badge ?? ''
-  const isLowConfidence = data?.signal_tier === 'insufficient'
-  const isThinData = Boolean(data?.low_data_mode)
+  const isLowConfidence = data?.classification.tier === 'insufficient'
+  const isThinData = Boolean(data?.classification.lowDataMode)
   const confSub = assessment?.displayNote ?? (
     !data ? '' : assessment?.confidence && assessment.confidence >= 0.8
       ? 'Broad dataset with clear signal alignment.'
       : 'Moderate confidence based on source breadth, data volume, and clarity.'
   )
   const canShareAnalysis = assessment?.showRawVerdict !== false
-  const sourceCount = data?.stats.source_count ?? data?.stats.media_sources ?? 0
-  const policyTimelineCount = data?.sector_context?.timeline.filter(item => item.tier === 'Regional context' && ['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports'].includes(item.tag ?? '')).length ?? 0
-  const policyItemsCount = Math.max(data?.policy_items?.length ?? 0, policyTimelineCount)
-  const allTrackedCountsZero = Boolean(data && data.stats.count_90d === 0 && (data.stats.media_mentions_90d ?? 0) === 0 && sourceCount === 0)
-  const hasTrackedChartSignal = Boolean((data?.stats.count_365d ?? 0) >= (data?.analysis?.rules.MIN_DEALS_FOR_CHART ?? 3))
-  const buyerSampleCount = data?.buyer_sample_count ?? data?.stats.count_90d ?? 0
+  const sourceCount = data?.counts.sourceCount ?? data?.counts.mediaSources ?? 0
+  const policyTimelineCount = data?.context?.timeline.filter(item => item.tier === 'Regional context' && ['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports'].includes(item.tag ?? '')).length ?? 0
+  const policyItemsCount = Math.max(data?.deals.policy.length ?? 0, policyTimelineCount)
+  const allTrackedCountsZero = Boolean(data && data.counts.core90d === 0 && (data.counts.mediaItems90d ?? 0) === 0 && sourceCount === 0)
+  const hasTrackedChartSignal = Boolean((data?.counts.core12m ?? 0) >= (data?.rules.MIN_DEALS_FOR_CHART ?? 3))
+  const buyerSampleCount = data?.parties.buyerSampleCount ?? data?.counts.core90d ?? 0
   const showRawCounts = buyerSampleCount < 10
-  const v = data?.stats.velocity_ratio ?? 1
+  const v = data?.metrics.velocityRatio ?? 1
   const pct = Math.round(Math.abs(v - 1) * 100)
   const velLabel = v >= 1.5 ? `↑ ${pct}% vs prior` : v <= 0.7 ? `↓ ${pct}% vs prior` : '→ flat'
-  const displayVelLabel = data && data.stats.count_90d < 10
-    ? `${data.stats.count_30d} of ${data.stats.count_90d} in last 30d`
+  const displayVelLabel = data && data.counts.core90d < 10
+    ? `${data.counts.core30d} of ${data.counts.core90d} in last 30d`
     : velLabel
-  const gap = data?.stats.signal_gap ?? null
-  const analysisDate = data?.stats.analysis_as_of ? new Date(data.stats.analysis_as_of) : null
+  const gap = data?.metrics.signalGap ?? null
+  const analysisDate = data?.metrics.analysisAsOf ? new Date(data.metrics.analysisAsOf) : null
 
   const thematicStageRow = (() => {
     if (!data || !meta) return null
     const STAGES = ['Directional', 'Exploratory', 'Emerging', 'Consensus', 'Crowded', 'Exhausted'] as const
     const activeIdx = isLowConfidence || !canShareAnalysis
       ? -1
-      : STAGES.indexOf(data.thematic_stage.stage as typeof STAGES[number])
-    const stageAccent = STAGE_ACCENTS[data.thematic_stage.stage] ?? meta.color
+      : STAGES.indexOf(data.classification.thematicStage.stage as typeof STAGES[number])
+    const stageAccent = STAGE_ACCENTS[data.classification.thematicStage.stage] ?? meta.color
     if (isLowConfidence) {
       return null
     }
     return (
       <div className="results-stage" style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--results-line)' }}>
         <div className="mono" style={{ fontSize: 10, letterSpacing: '.14em', color: 'var(--ink-mute)', marginBottom: 12 }}>THEMATIC STAGE</div>
-        <div className="results-stage-list" role="list" aria-label={`Thematic stage progression. ${activeIdx >= 0 ? `Current stage: ${data.thematic_stage.stage}.` : 'No stage assigned.'}`} style={{ '--stage-accent': stageAccent, position: 'relative', display: 'flex', alignItems: 'flex-start' } as CSSProperties}>
+        <div className="results-stage-list" role="list" aria-label={`Thematic stage progression. ${activeIdx >= 0 ? `Current stage: ${data.classification.thematicStage.stage}.` : 'No stage assigned.'}`} style={{ '--stage-accent': stageAccent, position: 'relative', display: 'flex', alignItems: 'flex-start' } as CSSProperties}>
           <div aria-hidden="true" style={{ position: 'absolute', top: 7, left: '6%', right: '6%', height: 2, background: 'var(--results-line)' }} />
           {STAGES.map((stage, i) => {
             const isActive = i === activeIdx
@@ -1502,7 +1434,7 @@ function ResultsContent() {
           })}
         </div>
         <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--ink-mute)', lineHeight: 1.55, fontStyle: 'italic' }}>
-          {isLowConfidence ? 'Not enough tracked data to place this thesis.' : data.thematic_stage.meaning}
+          {isLowConfidence ? 'Not enough tracked data to place this thesis.' : data.classification.thematicStage.meaning}
         </p>
       </div>
     )
@@ -1606,14 +1538,14 @@ function ResultsContent() {
               <div className="results-print-classification">{meta.label}</div>
               <p className="results-print-meta">{analysisDate && Number.isFinite(analysisDate.getTime()) ? analysisDate.toLocaleDateString() : 'Date unavailable'}</p>
             </div>
-            <p className="results-print-meta">{displayState} · {pluralize(data.analysis?.counts.core90d ?? data.stats.count_90d, 'tracked deal')} · {pluralize(data.stats.media_mentions_90d ?? 0, 'media item')} · past 90 days</p>
+            <p className="results-print-meta">{displayState} · {pluralize(data.counts.core90d ?? data.counts.core90d, 'tracked deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · past 90 days</p>
             <h2>Directional read</h2>
-            <p>{data.premia_read}</p>
+            <p>{data.narrative.premiaRead}</p>
             <h2>Evidence at a glance</h2>
-            <p>{data.stats.distinct_deal_source_count ?? 0} deal publishers and {data.stats.distinct_narrative_source_count ?? 0} media publishers. Treat observed items as a partial view of the market.</p>
-            {(data.three_things ?? []).slice(0, 3).map((item, index) => <p key={index}>• {item}</p>)}
+            <p>{data.coverage.dealPublisherCount ?? 0} deal publishers and {data.coverage.mediaPublisherCount ?? 0} media publishers. Treat observed items as a partial view of the market.</p>
+            {(data.narrative.threeThings ?? []).slice(0, 3).map((item, index) => <p key={index}>• {item}</p>)}
             <h2>Recent reported deal signals</h2>
-            {(data.deal_tape ?? []).slice(0, 4).map((deal, index) => <p key={index}><strong>{deal.title}</strong> — {deal.source}, {deal.published_date}</p>)}
+            {(data.deals.tape ?? []).slice(0, 4).map((deal, index) => <p key={index}><strong>{deal.title}</strong> — {deal.source}, {deal.published_date}</p>)}
             <footer>Generated {analysisDate && Number.isFinite(analysisDate.getTime()) ? analysisDate.toLocaleDateString() : 'today'} · Premia</footer>
           </section>
         )}
@@ -1628,10 +1560,10 @@ function ResultsContent() {
           {thesis}
         </h1>
         {data && <button className="results-print-button" onClick={() => window.print()}>Print briefing</button>}
-        {data && ((data.sector && data.sector !== 'Other') || (data.geography && data.geography !== 'Other')) && (
+        {data && ((data.query.sector && data.query.sector !== 'Other') || (data.query.geography && data.query.geography !== 'Other')) && (
           <div className="results-scope" aria-label="Analysis scope">
-            {data.sector && data.sector !== 'Other' && <span><strong>Sector</strong> {data.sector}</span>}
-            {data.geography && data.geography !== 'Other' && <span><strong>Geography</strong> {data.geography}</span>}
+            {data.query.sector && data.query.sector !== 'Other' && <span><strong>Sector</strong> {data.query.sector}</span>}
+            {data.query.geography && data.query.geography !== 'Other' && <span><strong>Geography</strong> {data.query.geography}</span>}
           </div>
         )}
 
@@ -1642,7 +1574,7 @@ function ResultsContent() {
           ) : data ? (
             <div className="fade-up">
               <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-mute)' }}>
-                {data.analysis?.classification.scopeLabel ?? `Based on ${pluralize(data.stats.count_90d, 'tracked deal')} and ${pluralize(data.stats.media_mentions_90d ?? 0, 'media mention')} over 90 days`} · {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}
+                {data.classification.scopeLabel ?? `Based on ${pluralize(data.counts.core90d, 'tracked deal')} and ${pluralize(data.counts.mediaItems90d ?? 0, 'media mention')} over 90 days`} · {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}
               </p>
               <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--ink-mute)' }}>Classified on the last 90 days; chart shows 12 months for context.</p>
               <details className="results-data-receipt">
@@ -1650,23 +1582,23 @@ function ResultsContent() {
                 <div className="results-data-receipt-body">
                   <p>Observed items captured for this thesis; counts do not represent the full market. Classified on the last 90 days; chart shows 12 months for context.</p>
                   <div className="results-data-receipt-stats">
-                    <span><strong>{data.analysis?.counts.core90d ?? data.stats.count_90d}</strong> {pluralize(data.analysis?.counts.core90d ?? data.stats.count_90d, 'deal record').replace(/^\d+\s/, '')}</span>
-                    <span><strong>{data.stats.media_mentions_90d ?? 0}</strong> {pluralize(data.stats.media_mentions_90d ?? 0, 'media item').replace(/^\d+\s/, '')}</span>
-                    <span><strong>{data.stats.distinct_deal_source_count ?? 0}</strong> deal publishers</span>
-                    <span><strong>{data.stats.distinct_narrative_source_count ?? 0}</strong> media publishers</span>
+                    <span><strong>{data.counts.core90d ?? data.counts.core90d}</strong> {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal record').replace(/^\d+\s/, '')}</span>
+                    <span><strong>{data.counts.mediaItems90d ?? 0}</strong> {pluralize(data.counts.mediaItems90d ?? 0, 'media item').replace(/^\d+\s/, '')}</span>
+                    <span><strong>{data.coverage.dealPublisherCount ?? 0}</strong> deal publishers</span>
+                    <span><strong>{data.coverage.mediaPublisherCount ?? 0}</strong> media publishers</span>
                     {analysisDate && Number.isFinite(analysisDate.getTime()) && (
                       <span>Analysis generated {analysisDate.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>
                     )}
                   </div>
-                  {data.stats.expansion_description && <p className="results-data-receipt-note">Search widened: {data.stats.expansion_description}</p>}
+                  {data.metrics.expansionDescription && <p className="results-data-receipt-note">Search widened: {data.metrics.expansionDescription}</p>}
                   <div className="results-data-source-groups">
                     <div>
                       <strong>Deal sources</strong>
-                      <span>{(data.stats.deal_source_names ?? []).join(', ') || 'No deal publisher labels captured'}</span>
+                      <span>{(data.coverage.dealSourceNames ?? []).join(', ') || 'No deal publisher labels captured'}</span>
                     </div>
                     <div>
                       <strong>Media sources</strong>
-                      <span>{(data.stats.narrative_source_names ?? []).join(', ') || 'No media publisher labels captured'}</span>
+                      <span>{(data.coverage.mediaSourceNames ?? []).join(', ') || 'No media publisher labels captured'}</span>
                     </div>
                   </div>
                 </div>
@@ -1698,19 +1630,19 @@ function ResultsContent() {
                     <div className="mini-label results-hero-kicker">Signal classification</div>
                     <h2 className="serif results-hero-title" style={{ fontSize: isMobile ? 30 : 42 }}>{meta.label}</h2>
                     {isThinData ? (() => {
-                      const mc = data.market_context
-                      const size = mc?.market_size.value != null ? `$${mc.market_size.value >= 1000 ? `${(mc.market_size.value / 1000).toFixed(1)}T` : `${mc.market_size.value.toFixed(1)}bn`} market (${mc.market_size.geography_scope ?? data.geography ?? 'scope unavailable'}, ${mc.market_size.year ?? 'year unavailable'})` : null
-                      const growth = mc?.cagr.value != null ? `${mc.cagr.value.toFixed(1)}% a year (${mc.cagr.geography_scope ?? data.geography ?? 'scope unavailable'}, ${mc.cagr.period ?? 'period unavailable'})` : null
-                      const sizeSource = data.sector_context?.sources.find(source => source.title === 'Market size benchmark')
-                      const growthSource = data.sector_context?.sources.find(source => source.title === 'CAGR benchmark')
+                      const mc = data.market
+                      const size = mc?.market_size.value != null ? `$${mc.market_size.value >= 1000 ? `${(mc.market_size.value / 1000).toFixed(1)}T` : `${mc.market_size.value.toFixed(1)}bn`} market (${mc.market_size.geography_scope ?? data.query.geography ?? 'scope unavailable'}, ${mc.market_size.year ?? 'year unavailable'})` : null
+                      const growth = mc?.cagr.value != null ? `${mc.cagr.value.toFixed(1)}% a year (${mc.cagr.geography_scope ?? data.query.geography ?? 'scope unavailable'}, ${mc.cagr.period ?? 'period unavailable'})` : null
+                      const sizeSource = data.context?.sources.find(source => source.title === 'Market size benchmark')
+                      const growthSource = data.context?.sources.find(source => source.title === 'CAGR benchmark')
                       return <div className="results-hero-description">
-                        <p style={{ margin: 0 }}>{data.sector} in {data.geography}{size ? `: ${size}` : ''}{growth ? `${size ? ', growing at ' : ': reported growth is '}${growth}` : ''}. Deal tracking is thin, so this page leads with background research.</p>
+                        <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}{size ? `: ${size}` : ''}{growth ? `${size ? ', growing at ' : ': reported growth is '}${growth}` : ''}. Deal tracking is thin, so this page leads with background research.</p>
                         {(sizeSource || growthSource) && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 6, fontSize: 10 }}>
                           {sizeSource && <a href={sizeSource.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--results-anchor-muted)' }}>Market size · {sizeSource.source} · {sizeSource.date} ↗</a>}
                           {growthSource && <a href={growthSource.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--results-anchor-muted)' }}>CAGR · {growthSource.source} · {growthSource.date} ↗</a>}
                         </div>}
                       </div>
-                    })() : <p className="results-hero-description">{displayState === 'ESTABLISHED' && (data?.signal_tier === 'limited' || data?.signal_tier === 'insufficient') ? 'Activity is limited in our tracked sources, so this classification rests on a thin sample. Opportunity is in differentiation, not discovery.' : meta.blurb}</p>}
+                    })() : <p className="results-hero-description">{displayState === 'ESTABLISHED' && (data?.classification.tier === 'limited' || data?.classification.tier === 'insufficient') ? 'Activity is limited in our tracked sources, so this classification rests on a thin sample. Opportunity is in differentiation, not discovery.' : meta.blurb}</p>}
                   </div>
                   <div style={{ textAlign: isMobile ? 'left' : 'right', position: 'relative' }}>
                     <span className="mini-label results-evidence-chip" style={{ borderColor: meta.color }}>
@@ -1722,23 +1654,26 @@ function ResultsContent() {
                     )}
                   </div>
                 </section>
-                {revealed.market && data.low_data_mode && data.market_context && (
+                {data.note && <div role="status" className="results-card" style={{ marginTop: 10, padding: '10px 14px', fontSize: 12, lineHeight: 1.5, color: 'var(--ink-soft)', borderLeft: '3px solid var(--results-gold)' }}>
+                  {data.note}
+                </div>}
+                {revealed.market && data.classification.lowDataMode && data.market && (
                   <div className="fade-up results-prominent-benchmarks">
-                    <MarketContextPanel data={data.market_context} isMobile={isMobile} prominent fallbackGeography={data.geography} />
+                    <MarketContextPanel data={data.market} isMobile={isMobile} prominent fallbackGeography={data.query.geography} />
                   </div>
                 )}
-                {isThinData && (data.analysis?.context ?? data.sector_context) && <div className="fade-up" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
-                  <SectorPrimer context={(data.analysis?.context ?? data.sector_context)!} expanded />
-                  <KeyIndicators context={(data.analysis?.context ?? data.sector_context)!} />
-                  <SectorTimeline context={(data.analysis?.context ?? data.sector_context)!} />
+                {isThinData && (data.context) && <div className="fade-up" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+                  <SectorPrimer context={(data.context)!} expanded />
+                  <KeyIndicators context={(data.context)!} />
+                  <SectorTimeline context={(data.context)!} />
                 </div>}
                 {allTrackedCountsZero ? <div className="results-card results-coverage-notes" style={{ padding: '12px 16px', fontSize: 12, lineHeight: 1.6, color: 'var(--ink-soft)' }}>
-                  <strong>Coverage notes:</strong> Tracked deals: {data.stats.count_90d} · Media: {data.stats.media_mentions_90d ?? 0} · Filings: {data.filing_items?.length ?? 0} · Policy: {policyItemsCount} · Startup trackers: {data.startup_items?.length ?? 0}. This reflects tracked coverage, not market activity.
+                  <strong>Coverage notes:</strong> Tracked deals: {data.counts.core90d} · Media: {data.counts.mediaItems90d ?? 0} · Filings: {data.deals.filings?.length ?? 0} · Policy: {policyItemsCount} · Startup trackers: {data.deals.startupTrackers?.length ?? 0}. This reflects tracked coverage, not market activity.
                 </div> : <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
                   {[
-                    { label: 'Deals · 30d', value: data.stats.count_30d, sub: displayVelLabel, color: 'var(--results-terra)' },
-                    { label: 'Deals · 90d', value: data.stats.count_90d, sub: 'transactions tracked', color: 'var(--results-terra)' },
-                    { label: 'Media · 90d', value: data.stats.media_mentions_90d ?? 0, sub: 'tracked mentions', color: 'var(--results-lavender)' },
+                    { label: 'Deals · 30d', value: data.counts.core30d, sub: displayVelLabel, color: 'var(--results-terra)' },
+                    { label: 'Deals · 90d', value: data.counts.core90d, sub: 'transactions tracked', color: 'var(--results-terra)' },
+                    { label: 'Media · 90d', value: data.counts.mediaItems90d ?? 0, sub: 'tracked mentions', color: 'var(--results-lavender)' },
                     { label: 'Sources', value: sourceCount, sub: 'distinct sources used', color: 'var(--results-sage)' },
                     { label: 'Signal gap', value: gap == null ? '—' : gap > 0 ? `+${gap}` : String(gap), sub: gap == null ? 'insufficient sample' : gap >= 0 ? 'deals ahead of media' : 'media ahead of deals', color: gap == null ? 'var(--results-muted)' : gap >= 0 ? 'var(--results-midnight)' : 'var(--results-terra)' },
                   ].map((t, i) => (
@@ -1754,18 +1689,18 @@ function ResultsContent() {
                   ))}
                 </div>}
                 {isThinData && !allTrackedCountsZero && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
-                  <strong>Coverage notes:</strong> Tracked coverage in the last 90 days: {pluralize(data.analysis?.counts.core90d ?? data.stats.count_90d, 'deal')} · {pluralize(data.stats.media_mentions_90d ?? 0, 'media item')} · {pluralize(data.filing_items?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.startup_items?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
+                  <strong>Coverage notes:</strong> Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
                 </div>}
-                {data.analysis && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
-                  Deal direction · {data.analysis.classification.direction} · {data.analysis.classification.strength} evidence
+                {data && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
+                  Deal direction · {data.classification.direction} · {data.classification.strength} evidence
                 </p>}
                 {thematicStageRow}
                 <section className="results-card" aria-label="What would change this call" style={{ padding: '14px 16px', marginTop: 10 }}>
                   <div className="mini-label" style={{ marginBottom: 9 }}>WHAT WOULD CHANGE THIS CALL</div>
                   {[
-                    { label: `Directional classification · ${data.signal_thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2} deals in 90 days`, current: data.stats.count_90d, target: data.signal_thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2 },
-                    { label: 'Stronger stage · tracked deals', current: data.stats.count_90d, target: data.signal_thresholds?.MIN_DEALS_FOR_STAGE ?? 3 },
-                    { label: 'Stronger stage · distinct deal publishers', current: data.stats.distinct_deal_source_count ?? 0, target: data.signal_thresholds?.MIN_SOURCES_FOR_STAGE ?? 2 },
+                    { label: `Directional classification · ${data.thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2} deals in 90 days`, current: data.counts.core90d, target: data.thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2 },
+                    { label: 'Stronger stage · tracked deals', current: data.counts.core90d, target: data.thresholds?.MIN_DEALS_FOR_STAGE ?? 3 },
+                    { label: 'Stronger stage · distinct deal publishers', current: data.coverage.dealPublisherCount ?? 0, target: data.thresholds?.MIN_SOURCES_FOR_STAGE ?? 2 },
                   ].map(item => <div key={item.label} style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr auto' : 'minmax(0, 1fr) auto', gap: 8, alignItems: 'center', marginTop: 7, fontSize: 11 }}>
                     <span>{item.label}</span>
                     <span className="mono">{Math.min(item.current, item.target)} of {item.target}</span>
@@ -1774,14 +1709,14 @@ function ResultsContent() {
                     </div>
                   </div>)}
                 </section>
-                {data.stats.window_disagreement && (
+                {data.metrics.windowDisagreement && (
                   <p style={{ margin: '10px 0 0', padding: '9px 12px', borderLeft: '2px solid var(--results-gold)', background: 'var(--results-soft-gold)', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.5 }}>
-                    {data.stats.window_disagreement}
+                    {data.metrics.windowDisagreement}
                   </p>
                 )}
                 {!isLowConfidence && (
                   <p style={{ marginTop: 14, fontSize: 13, color: 'var(--ink-soft)', lineHeight: 1.6, opacity: .8, margin: '14px 0 0' }}>
-                    {data.consensus.explanation}
+                    {data.classification.consensus.explanation}
                   </p>
                 )}
               </div>
@@ -1795,7 +1730,7 @@ function ResultsContent() {
                 <section className="results-card results-read" aria-labelledby="premia-read-title">
                   <div id="premia-read-title" className="mini-label" style={{ color: 'var(--results-sage)', marginBottom: 12 }}>Premia read</div>
                   <p>
-                    {data.premia_read}
+                    {data.narrative.premiaRead}
                   </p>
                 </section>
               </div>
@@ -1811,7 +1746,7 @@ function ResultsContent() {
                     {hasTrackedChartSignal && <div className="results-card results-chart-card" style={{ padding: '16px 18px 14px' }}>
                       <div className="mini-label" style={{ marginBottom: 4, letterSpacing: '.14em' }}>Deal signals</div>
                       <div className="serif" style={{ fontSize: 18, marginBottom: 10 }}>Past 12 Months</div>
-                      <ActivityChartStats data={data.chart_data} total12m={data.stats.count_365d} />
+                      <ActivityChartStats data={data.deals.chart} total12m={data.counts.core12m} />
                       <div aria-label="Chart legend" style={{ display: 'flex', flexWrap: 'wrap', gap: 7, margin: '10px 0 4px' }}>
                         {[
                           { label: 'Monthly deal signals', color: 'var(--results-terra)', kind: 'line' },
@@ -1829,43 +1764,43 @@ function ResultsContent() {
                       <p style={{ fontSize: 11, lineHeight: 1.5, color: 'var(--ink-mute)', margin: '2px 0 0' }}>
                         The dotted line smooths short-term spikes. Hollow endpoint dots are partial months and are excluded from the average.
                       </p>
-                      <MiniLineChart data={data.chart_data} deals={data.deal_tape} />
+                      <MiniLineChart data={data.deals.chart} deals={data.deals.tape} />
                       <p style={{ fontSize: 11, color: 'var(--ink-mute)', marginTop: 6, marginBottom: 0 }}>
                         Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}.
                       </p>
                     </div>}
-                    {data.deal_tape.length > 0 && <SignalExplorer
-                      deals={data.deal_tape}
-                      analysisAsOf={data.stats.analysis_as_of}
+                    {data.deals.tape.length > 0 && <SignalExplorer
+                      deals={data.deals.tape}
+                      analysisAsOf={data.metrics.analysisAsOf}
                     />}
-                    {data.geography === 'India' && (data.filing_items?.length ?? 0) > 0 && <>
-                      <ResearchLanePanel title="EXCHANGE FILINGS · LAST 90 DAYS" items={data.filing_items ?? []} />
+                    {data.query.geography === 'India' && (data.deals.filings?.length ?? 0) > 0 && <>
+                      <ResearchLanePanel title="EXCHANGE FILINGS · LAST 90 DAYS" items={data.deals.filings ?? []} />
                     </>}
-                    {data.geography === 'India' && (data.startup_items?.length ?? 0) > 0 && <>
-                      <ResearchLanePanel title="STARTUP FUNDING TRACKERS · LAST 90 DAYS" items={data.startup_items ?? []} />
+                    {data.query.geography === 'India' && (data.deals.startupTrackers?.length ?? 0) > 0 && <>
+                      <ResearchLanePanel title="STARTUP FUNDING TRACKERS · LAST 90 DAYS" items={data.deals.startupTrackers ?? []} />
                     </>}
                   </div>
                   {!isThinData && <div className="results-card results-coverage" style={{ padding: '16px 18px 14px' }}>
                     <div className="mono" style={{ fontSize: 10, letterSpacing: '.18em', color: 'var(--ink-mute)', marginBottom: 6 }}>SIGNAL COVERAGE</div>
                     <div className="serif" style={{ fontSize: 20, color: confColor, lineHeight: 1, marginBottom: 6 }}>{confLabel}</div>
                     <p style={{ fontSize: 12, color: 'var(--ink-mute)', lineHeight: 1.5, marginBottom: 12 }}>{confSub}</p>
-                    <p className="results-coverage-note">{data.signal_tier === 'sufficient'
+                    <p className="results-coverage-note">{data.classification.tier === 'sufficient'
                       ? 'A broader tracked sample supports a more useful directional read.'
-                      : data.signal_tier === 'limited'
+                      : data.classification.tier === 'limited'
                         ? 'Treat this as an early directional read from a limited sample.'
                         : 'Fewer than two tracked deals were found; there is not enough evidence for a directional deal signal.'}</p>
                     <dl className="results-coverage-facts">
-                      <div><dt>Deal records · 90d</dt><dd>{data.stats.count_90d}</dd></div>
-                      <div><dt>Media items · 90d</dt><dd>{data.stats.media_mentions_90d ?? 0}</dd></div>
-                      <div><dt>Deal publishers</dt><dd>{data.stats.distinct_deal_source_count ?? 0}</dd></div>
-                      <div><dt>Media publishers</dt><dd>{data.stats.distinct_narrative_source_count ?? 0}</dd></div>
+                      <div><dt>Deal records · 90d</dt><dd>{data.counts.core90d}</dd></div>
+                      <div><dt>Media items · 90d</dt><dd>{data.counts.mediaItems90d ?? 0}</dd></div>
+                      <div><dt>Deal publishers</dt><dd>{data.coverage.dealPublisherCount ?? 0}</dd></div>
+                      <div><dt>Media publishers</dt><dd>{data.coverage.mediaPublisherCount ?? 0}</dd></div>
                     </dl>
                     <div className="results-coverage-facts" aria-label="Source lanes" style={{ marginTop: 9 }}>
-                      {Object.entries({ Deals: data.stats.lane_counts?.deals ?? 0, Media: data.stats.lane_counts?.media ?? 0, Filings: data.stats.lane_counts?.filings ?? 0, Policy: data.stats.lane_counts?.policy ?? 0, 'Startup trackers': data.stats.lane_counts?.startup_trackers ?? 0 }).filter(([, count]) => count > 0).map(([lane, count]) => <div key={lane}><dt>{lane}</dt><dd>{count} source{count === 1 ? '' : 's'}</dd></div>)}
+                      {Object.entries({ Deals: data.coverage.lanes.deals ?? 0, Media: data.coverage.lanes.media ?? 0, Filings: data.coverage.lanes.filings ?? 0, Policy: data.coverage.lanes.policy ?? 0, 'Startup trackers': data.coverage.lanes.startupTrackers ?? 0 }).filter(([, count]) => count > 0).map(([lane, count]) => <div key={lane}><dt>{lane}</dt><dd>{count} source{count === 1 ? '' : 's'}</dd></div>)}
                     </div>
                     {/* Narrative velocity */}
                     {(() => {
-                      const nv = data.narrative_velocity
+                      const nv = data.metrics.narrativeVelocity
                       const nvColor = nv.label === 'Accelerating' ? 'var(--results-sage)' : nv.label === 'Steady' ? 'var(--results-midnight)' : nv.label === 'Peaked' ? 'var(--results-terra)' : 'var(--results-slate)'
                       return (
                         <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--results-line)' }}>
@@ -1883,29 +1818,29 @@ function ResultsContent() {
                       )
                     })()}
                     {/* Buyer composition */}
-                    {data.buyer_composition && (
+                    {data.parties.buyerComposition && (
                       <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--results-line)' }}>
                         <div className="mono" style={{ fontSize: 10, letterSpacing: '.14em', color: 'var(--ink-mute)', marginBottom: 5 }}>WHO IS BUYING?</div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          {Object.entries(data.buyer_composition).map(([k, v]) => (
+                          {Object.entries(data.parties.buyerComposition).map(([k, v]) => (
                             <div key={k} style={{ display: 'grid', gridTemplateColumns: 'minmax(90px, 1fr) minmax(48px, 1fr) auto', alignItems: 'center', gap: 9, minHeight: 22 }}>
                               <div style={{ fontSize: 12, color: 'var(--ink-soft)', overflowWrap: 'anywhere' }}>{k}</div>
-                              <div role="img" aria-label={`${k}: ${data.buyer_counts?.[k] ?? 0} of ${buyerSampleCount} observed deals`} style={{ height: 8, background: 'rgba(36,35,31,.12)', borderRadius: 6, overflow: 'hidden' }}>
+                              <div role="img" aria-label={`${k}: ${data.parties.buyerCounts?.[k] ?? 0} of ${buyerSampleCount} observed deals`} style={{ height: 8, background: 'rgba(36,35,31,.12)', borderRadius: 6, overflow: 'hidden' }}>
                                 <div style={{ width: `${v}%`, height: '100%', background: k === 'Strategic' ? 'var(--results-sage)' : k === 'Private Equity' ? 'var(--results-midnight)' : k === 'VC' ? 'var(--results-lavender)' : 'var(--results-slate)' }} />
                               </div>
                               <div style={{ minWidth: showRawCounts ? 72 : 44, textAlign: 'right', fontFamily: 'var(--font-mono, monospace)', color: 'var(--ink)', fontSize: 10 }}>
-                                {showRawCounts ? `${data.buyer_counts?.[k] ?? 0} of ${buyerSampleCount}` : `${v}%`}
+                                {showRawCounts ? `${data.parties.buyerCounts?.[k] ?? 0} of ${buyerSampleCount}` : `${v}%`}
                               </div>
                             </div>
                           ))}
                         </div>
-                        {(data.buyer_names?.length ?? 0) > 0 && <p style={{ margin: '8px 0 0', fontSize: 11, color: 'var(--ink-soft)' }}>Named investors/acquirers in the tracked set: {data.buyer_names?.join(', ')}.</p>}
+                        {(data.parties.buyerNames?.length ?? 0) > 0 && <p style={{ margin: '8px 0 0', fontSize: 11, color: 'var(--ink-soft)' }}>Named investors/acquirers in the tracked set: {data.parties.buyerNames?.join(', ')}.</p>}
                         {(() => {
-                          const entries = Object.entries(data.buyer_composition || {})
+                          const entries = Object.entries(data.parties.buyerComposition || {})
                           const top = entries.sort((a, b) => b[1] - a[1])[0]
-                          const otherPct = data.buyer_composition?.['Undisclosed / unclassified'] ?? 0
+                          const otherPct = data.parties.buyerComposition?.['Undisclosed / unclassified'] ?? 0
                           if (top && showRawCounts) {
-                            const count = data.buyer_counts?.[top[0]] ?? 0
+                            const count = data.parties.buyerCounts?.[top[0]] ?? 0
                             return <div style={{ marginTop: 6, fontSize: 12, color: 'var(--ink-mute)' }}>{top[0]} appears in {count} of {buyerSampleCount} observed signal(s). Too small for a percentage read.</div>
                           }
                           if (otherPct > 60) {
@@ -1918,11 +1853,11 @@ function ResultsContent() {
                     )}
                   </div>}
                   {/* Why Premia Thinks This */}
-                  {!isThinData && data.why_bullets && data.why_bullets.length > 0 && (
+                  {!isThinData && data.narrative.why && data.narrative.why.length > 0 && (
                     <div className="results-evidence-group" style={{ marginTop: 8, gridColumn: '1 / -1' }}>
                       <div className="mono" style={{ fontSize: 10, letterSpacing: '.12em', color: 'var(--results-lavender)', marginBottom: 9 }}>WHY PREMIA THINKS THIS</div>
                       <div className="results-evidence-grid" style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
-                        {data.why_bullets.slice(0,5).map((b, i) => (
+                        {data.narrative.why.slice(0,5).map((b, i) => (
                           <div key={i} className="results-evidence-card" style={{ display: 'flex', gap: 9, alignItems: 'flex-start', background: 'var(--results-surface)', padding: '11px 12px', borderRadius: 10, border: '1px solid #E9D8CC', fontSize: 13, lineHeight: 1.45 }}>
                             <span aria-hidden="true" style={{ color: 'var(--results-sage)', fontWeight: 700 }}>✓</span>
                             <span>{b}</span>
@@ -1937,33 +1872,21 @@ function ResultsContent() {
               <SkeletonChart isMobile={isMobile} />
             )}
 
-            {/* MARKET CONTEXT PANEL — before chart when deal data is thin */}
-            {peerData && (
-              <section className="results-card results-peer-card">
-                <div className="mini-label">Tracked peer context</div>
-                <h2 className="serif">How this theme compares</h2>
-                <p>Counts below come from Premia&apos;s tracked theme universe. They are useful for relative context, not a complete market census.</p>
-                <div className="results-peer-current"><strong>{data?.sector}{data?.geography && data.geography !== 'Other' ? ` · ${data.geography}` : ''}</strong><span>{data?.stats.count_90d ?? 0} deal records · {data?.stats.media_mentions_90d ?? 0} media items</span></div>
-                {peerData.medians && <div className="results-peer-median"><span>Peer median · 90d</span><strong>{peerData.medians.deals_90d} deals · {peerData.medians.mentions_90d} media items</strong></div>}
-                <div className="results-peer-list">{peerData.peers.slice(0, 4).map((peer, index) => <div key={`${peer.thesis}-${index}`}><span>{peer.thesis ?? `Peer ${index + 1}`}</span><strong>{peer.deals_90d} deals · {peer.mentions_90d} media</strong></div>)}</div>
-                <small>{peerData.as_of ? `Snapshot: ${new Date(peerData.as_of).toLocaleDateString()}` : 'Snapshot date unavailable'}</small>
-              </section>
-            )}
             {loading && !data && (
               <div style={{ height: 140, background: 'rgba(43,37,32,.03)', borderRadius: 14, border: '1px solid rgba(43,37,32,.07)' }} className="shimmer" />
             )}
 
             {/* MARKET CONTEXT PANEL — after chart for data-rich searches */}
-            {revealed.market && !data?.low_data_mode && data?.market_context && (
+            {revealed.market && !data?.classification.lowDataMode && data?.market && (
               <div className="fade-up">
-                <MarketContextPanel data={data.market_context} isMobile={isMobile} />
+                <MarketContextPanel data={data.market} isMobile={isMobile} />
               </div>
             )}
 
             {/* NARRATIVE */}
             {!isThinData && revealed.narrative && data ? (() => {
-              const three = data.three_things ?? []
-              const analysis = normaliseThesisMarkdown(data.thesis ?? '').split('\n\n').filter(Boolean)
+              const three = data.narrative.threeThings ?? []
+              const analysis = normaliseThesisMarkdown(data.narrative.fullAnalysis ?? '').split('\n\n').filter(Boolean)
               return (
                 <div className="fade-up" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                   {three.length > 0 && (
@@ -2012,12 +1935,12 @@ function ResultsContent() {
                       >
                         {analysis.map((para, i) => (
                           <div key={i}>
-                            {renderMarkdownParagraph(para, `analysis-${i}`, data.thesis_sources ?? [])}
+                            {renderMarkdownParagraph(para, `analysis-${i}`, data.narrative.fullAnalysisSources ?? [])}
                           </div>
                         ))}
-                        {(data.thesis_sources ?? []).length > 0 && (
+                        {(data.narrative.fullAnalysisSources ?? []).length > 0 && (
                           <SourcesCard
-                            sources={data.thesis_sources ?? []}
+                            sources={data.narrative.fullAnalysisSources ?? []}
                             open={sourcesOpen}
                             onToggle={() => setSourcesOpen(o => !o)}
                             flash={sourceFlash}
@@ -2039,13 +1962,13 @@ function ResultsContent() {
                 <section className="results-recent-evidence">
                   <div className="mono" style={{ fontSize: 10, letterSpacing: '.18em', color: 'var(--ink-mute)', marginBottom: 4 }}>WHAT&apos;S DRIVING THE SIGNAL</div>
                   <div className="results-subhead" style={{ marginBottom: 12 }}>Recent transactions &amp; mentions</div>
-                  {data.evidence.length === 0 ? (
+                  {data.sources.evidence.length === 0 ? (
                     <div style={{ padding: '20px 24px', background: 'var(--results-surface)', borderRadius: 12, border: '1px solid var(--results-line)' }}>
                       <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-soft)', fontWeight: 500 }}>No additional deal evidence was captured by the tracked sources for this analysis.</p>
                     </div>
                   ) : (
                     <div className="results-recent-list" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {data.evidence.map((item, i) => (
+                      {data.sources.evidence.map((item, i) => (
                         <a key={i} className="results-evidence-item" href={item.url} target="_blank" rel="noopener noreferrer"
                           style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 14, alignItems: 'center', background: 'var(--results-surface)', border: '1px solid var(--results-line)', borderRadius: 12, padding: '12px 16px', textDecoration: 'none' }}>
                           <div style={{ minWidth: 0 }}>
@@ -2075,18 +1998,18 @@ function ResultsContent() {
               <SkeletonEvidence />
             ) : null}
 
-            {!isThinData && (data?.analysis?.context ?? data?.sector_context)?.primer.length ? <SectorPrimer context={(data.analysis?.context ?? data.sector_context)!} /> : null}
+            {!isThinData && (data?.context)?.primer.length ? <SectorPrimer context={(data.context)!} /> : null}
 
           </div>
         )}
 
         {!loading && (
           <>
-            {canShareAnalysis && data?.scenario_triggers && data.scenario_triggers.length > 0 && (
+            {canShareAnalysis && data?.narrative.scenarioTriggers && data.narrative.scenarioTriggers.length > 0 && (
               <div className="results-scenarios" style={{ marginTop: 28, maxWidth: 900, marginLeft: 'auto', marginRight: 'auto' }}>
                 <div className="mono" style={{ fontSize: 10, color: 'var(--ink-mute)', marginBottom: 8 }}>WHAT COULD CHANGE THIS SIGNAL?</div>
                 <div className="results-scenario-grid" style={{ display: 'grid', gap: 10 }}>
-                  {data.scenario_triggers.map((t, i) => (
+                  {data.narrative.scenarioTriggers.map((t, i) => (
                     <div key={i} className="results-scenario">
                       <div style={{ fontWeight: 700, lineHeight: 1.4 }}>{t.event}</div>
                       <div style={{ fontSize: 13, color: 'var(--ink-mute)', marginTop: 6, lineHeight: 1.55 }}>{t.likelyImpact}</div>

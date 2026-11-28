@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import Parser from 'rss-parser'
 import { buildFactsOnly } from '@/lib/thesis/validate'
 import { generateContent } from '@/lib/thesis'
-import { MODELS } from '@/lib/thesis/config'
+import { MODELS, getAIStatusNote } from '@/lib/thesis/config'
 import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence'
 import { StageTimer, currentTimer, runWithTimer, timed } from '@/lib/thesis/timing'
 import { gapDirectionLabel, premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation, tierWording } from '@/lib/thesis/premiaCheck'
@@ -502,17 +502,24 @@ function heuristicItemRelevance(
   url: string,
   sector: string,
   geography: string,
-  rawQuery: string
+  rawQuery: string,
+  mode: 'deal' | 'mention' = 'deal'
 ): ItemRelevanceResult {
   const queryTerms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
     .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
-  const lexical = relevanceScore(title, '', sector, geography)
   const text = title.toLowerCase()
+  const targetText = mode === 'deal' ? inferDealTargetText(title) : null
+  const lexical = relevanceScore(title, '', sector, geography)
+  const targetLexical = targetText ? relevanceScore(targetText, '', sector, geography) : lexical
   const sectorMatch = sector === 'Other'
-    ? queryTerms.some(term => text.includes(term))
-    : lexical.sectorHit
-  const geographyMatch = lexical.geoHit
-  const confidence = Math.min(0.99, (sectorMatch ? 0.55 : 0.15) + (geographyMatch ? 0.4 : 0.15))
+    ? (geography !== 'Other' || queryTerms.some(term => text.includes(term)))
+    : mode === 'deal' ? Boolean(targetText && targetLexical.sectorHit) : lexical.sectorHit
+  const geographyMatch = geography === 'Other'
+    ? sector !== 'Other' || Boolean(queryTerms.length)
+    : mode === 'deal' ? Boolean(targetText && targetLexical.geoHit) : lexical.geoHit
+  const targetSector = sector === 'Other' ? (sectorMatch ? 'Other' : undefined) : sectorMatch ? sector : undefined
+  const targetGeography = geography === 'Other' ? (geographyMatch ? 'Global' : undefined) : geographyMatch ? geography : undefined
+  const confidence = sectorMatch && geographyMatch ? 0.95 : Math.min(0.65, (sectorMatch ? 0.4 : 0.1) + (geographyMatch ? 0.25 : 0.1))
   return {
     url,
     title,
@@ -520,11 +527,28 @@ function heuristicItemRelevance(
     is_geography_match: geographyMatch,
     confidence,
     reason: sectorMatch && geographyMatch
-      ? 'Matches thesis sector and geography terms.'
+      ? 'Deterministic fallback: the deal target title names both the requested sector and geography.'
       : !sectorMatch
         ? 'Off-sector language or a different business category than the thesis.'
-        : 'Geography mentions do not align with the thesis scope.'
+        : 'The deal target could not be tied to the requested geography from its headline.',
+    target_sector: targetSector,
+    target_geography: targetGeography,
   }
+}
+
+function inferDealTargetText(title: string): string | null {
+  const patterns = [
+    /^(.+?)\s+(?:was\s+)?(?:acquired|bought|purchased)\s+by\b/i,
+    /^(.+?)\s+(?:raises?|raised|secures?|secured|closes?|closed)\s+(?:\$|€|£|₹|[\d])/i,
+    /^(.+?)\s+(?:raises?|raised|secures?|secured|closes?|closed)\s+(?:a|an|its|new|series|seed|funding|investment)\b/i,
+    /\b(?:acquires?|acquired|buys|bought|purchases?|purchased|invests? in|invested in|leads? (?:a )?funding round in)\s+(.+?)(?:\s+for\s+|\s+from\s+|[.,;]|$)/i,
+    /\bfunding round for\s+(.+?)(?:\s+from\s+|[.,;]|$)/i,
+  ]
+  for (const pattern of patterns) {
+    const match = title.match(pattern)
+    if (match?.[1]?.trim()) return match[1].trim()
+  }
+  return null
 }
 
 async function assessRelevanceBatch(
@@ -577,7 +601,7 @@ ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), .
     return result
   } catch {
     console.warn('[relevance] model unavailable; applying conservative title-only relevance checks')
-    return new Map(items.map(item => [item.url || item.title, heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery)]))
+    return new Map(items.map(item => [item.url || item.title, heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery, mode)]))
   }
 }
 
@@ -1478,7 +1502,10 @@ async function handleAnalyse(req: NextRequest) {
       geography = parsed.geography
       raw_query = parsed.raw_query
     } catch {
-      raw_query = thesis.slice(0, 60)
+      // A provider failure must not erase terms already resolved by the local parser.
+      sector = parsedQuery.sector
+      geography = parsedQuery.geography
+      raw_query = parsedQuery.raw_query || thesis.slice(0, 60)
     }
     if (sector === 'Other' && /\b(defen[cs]e|aerospace)\b/i.test(thesis)) {
       sector = 'Defence & Aerospace'
@@ -1890,9 +1917,15 @@ async function handleAnalyse(req: NextRequest) {
     }
     const classification = classifyAnalysis(evidence)
     const scopeLabel = `${pluralize(count90d, 'core deal')} in ${geography} over 90 days; ${pluralize(core12mCount, 'core deal')} over 12 months; ${pluralize(widenedSectorItems.length, 'widened-sector item')}; ${pluralize(regionalDealCount, 'regional deal')}; ${pluralize(regionalContextCount, 'regional context item')}; ${pluralize(adjacentTimelineCount, 'adjacent item')}`
+    const itemsPassingRelevance = new Set([
+      ...dealTapeItems,
+      ...(sectorContext?.timeline ?? []),
+      ...(sectorContext?.sources ?? []),
+      ...(scopedMarketContext?.research_sources ?? []),
+    ].map(item => item.url).filter((url): url is string => Boolean(url))).size
     const analysis = {
       query: { ...parsedQuery, original: thesis },
-      evidence,
+      evidence: { ...evidence, itemsPassingRelevance },
       counts: { core90d: count90d, core180d: core180Count, core12m: core12mCount, widenedSector12m: widenedSectorItems.length, regionalDeals12m: regionalDealCount, regional12m: regionalContextCount, adjacent12m: adjacentTimelineCount, dealSources: dealSourceNames.size, mediaItems90d: mediaCount90d },
       classification: { ...classification, scopeLabel },
       rules: ANALYSIS_RULES,
@@ -1930,81 +1963,83 @@ async function handleAnalyse(req: NextRequest) {
       ? { ...signalAssessment, verdict: 'EARLY SIGNAL (LIMITED DATA)', displayNote: `Evidence is limited and comes from ${analysis.classification.scopeLabel}. Wider evidence does not change the 90-day tracked-deal stage threshold.`, showRawVerdict: false }
       : signalAssessment
 
-    return NextResponse.json({
-      analysis,
-      low_data_mode: lowDataMode,
-      signal_tier: signalTier,
-      signal_thresholds: SIGNAL_THRESHOLDS,
-      geography,
-      sector,
-      consensus,
-      signal_assessment: finalSignalAssessment,
-      chart_data: chartData,
-      deal_tape: enrichedDealTapeItems,
-      policy_items: publicLanes.policyItems,
-      filing_items: publicLanes.filingItems,
-      startup_items: startupItemsDeduped,
-      stats: {
-        count_30d: count30d,
-        count_90d: count90d,
-        count_365d: count365d,
-        count_chart_12m: count12m,
-        average_monthly_12m: Math.round((count12m / 12) * 10) / 10,
-        longest_quiet_gap_months: longestQuietGapMonths,
-        window_disagreement: windowDisagreement,
-        count_prior_90d: countPrior90d ?? 0,
-        active_months: activeMonths,
-        media_sources: mediaUniqueSources,
-        media_30d: mediaCount30d,
-        media_mentions_90d: mediaCount90d,
-        source_count: sourceCount,
-        source_names: Array.from(sourceNames),
-        deal_source_names: Array.from(dealSourceNames),
-        narrative_source_names: mediaSourceNames,
-        analysis_as_of: new Date().toISOString(),
-        items_tracked: dataVolume,
-        data_volume: dataVolume,
-        expansion_description: expansionDescription,
-        expansion_timed_out: expansionTimedOut,
-        distinct_deal_source_count: confidenceMetadata.distinct_deal_source_count,
-        distinct_narrative_source_count: confidenceMetadata.distinct_narrative_source_count,
-        feed_health_summary: confidenceMetadata.feed_health_summary,
-        velocity_ratio: Math.round(velocityRatio * 100) / 100,
-        signal_gap: showSignalGap ? count90d - mediaCount90d : null,
-        show_signal_gap: showSignalGap,
-        show_deal_trend: showDealTrend,
-        confidence,
-        signal_window_label: '90-day signal window',
-        context_window_label: '12-month context window',
-        lane_counts: {
+    Object.assign(analysis, {
+      note: getAIStatusNote(),
+      classification: {
+        ...analysis.classification,
+        tier: signalTier,
+        lowDataMode,
+        consensus,
+        assessment: finalSignalAssessment,
+        thematicStage,
+      },
+      thresholds: SIGNAL_THRESHOLDS,
+      counts: {
+        ...analysis.counts,
+        core30d: count30d,
+        corePrior90d: countPrior90d ?? 0,
+        core12mChart: count12m,
+        activeMonths,
+        mediaItems30d: mediaCount30d,
+        sourceCount,
+        mediaSources: mediaUniqueSources,
+        totalItemsTracked: dataVolume,
+      },
+      coverage: {
+        sourceNames: Array.from(sourceNames),
+        dealSourceNames: Array.from(dealSourceNames),
+        mediaSourceNames,
+        dealPublisherCount: confidenceMetadata.distinct_deal_source_count,
+        mediaPublisherCount: confidenceMetadata.distinct_narrative_source_count,
+        feedHealth: confidenceMetadata.feed_health_summary,
+        lanes: {
           deals: dealSourceNames.size,
           media: mediaUniqueSources,
           filings: new Set(publicLanes.filingItems.map(item => item.source)).size,
           policy: policySourceNames.size,
-          startup_trackers: new Set(startupItemsDeduped.map(item => item.source)).size,
+          startupTrackers: new Set(startupItemsDeduped.map(item => item.source)).size,
         },
       },
-      premia_read: finalPremiaRead,
-      thematic_stage: thematicStage,
-      narrative_velocity: narrativeVelocity,
-      thesis: thesisText,
-      thesis_sources: factsOnly?.sources ?? [],
-      thesis_inputs: skipThesis === true ? thesisParams : undefined,
-      evidence: evidenceItems,
-      market_context: scopedMarketContext,
-      sector_context: sectorContext ?? null,
-      premia_score: signalTier === 'sufficient' ? premiaScore : confidencePercent,
-      deal_momentum: dealMomentumPct,
-      narrative_velocity_score: narrativeVelocityScore,
-      signal_strength: signalStrength,
-      why_bullets: whyBullets,
-      buyer_composition: totalBuyerSignals > 0 ? buyerComposition : undefined,
-      buyer_counts: buyerCounts,
-      buyer_sample_count: totalBuyerSignals,
-      buyer_names: Array.from(new Set(currentBuyerItems.map(item => item.buyer_name?.trim()).filter((name): name is string => Boolean(name)))),
-      three_things: threeThings,
-      scenario_triggers: scenarioTriggers,
+      metrics: {
+        averageMonthly12m: Math.round((count12m / 12) * 10) / 10,
+        longestQuietGapMonths,
+        windowDisagreement,
+        analysisAsOf: new Date().toISOString(),
+        expansionDescription,
+        expansionTimedOut,
+        velocityRatio: Math.round(velocityRatio * 100) / 100,
+        signalGap: showSignalGap ? count90d - mediaCount90d : null,
+        showSignalGap,
+        showDealTrend,
+        evidenceConfidence: confidence,
+        signalWindowLabel: '90-day signal window',
+        contextWindowLabel: '12-month context window',
+        narrativeVelocity,
+        premiaScore: signalTier === 'sufficient' ? premiaScore : confidencePercent,
+        dealMomentum: dealMomentumPct,
+        narrativeVelocityScore,
+        signalStrength,
+      },
+      deals: { chart: chartData, tape: enrichedDealTapeItems, policy: publicLanes.policyItems, filings: publicLanes.filingItems, startupTrackers: startupItemsDeduped },
+      market: scopedMarketContext,
+      sources: { evidence: evidenceItems },
+      narrative: {
+        premiaRead: finalPremiaRead,
+        fullAnalysis: thesisText,
+        fullAnalysisSources: factsOnly?.sources ?? [],
+        fullAnalysisInputs: skipThesis === true ? thesisParams : undefined,
+        why: whyBullets,
+        threeThings,
+        scenarioTriggers,
+      },
+      parties: {
+        buyerComposition: totalBuyerSignals > 0 ? buyerComposition : undefined,
+        buyerCounts,
+        buyerSampleCount: totalBuyerSignals,
+        buyerNames: Array.from(new Set(currentBuyerItems.map(item => item.buyer_name?.trim()).filter((name): name is string => Boolean(name)))),
+      },
     })
+    return NextResponse.json({ analysis })
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unknown error'
     console.error('Analyse error:', message)

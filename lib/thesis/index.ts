@@ -1,34 +1,19 @@
 import type { MarketContextResult } from '@/lib/queries/marketContext'
 import { buildEvidence, type EvidenceDealInput, type EvidenceEntry, type EvidenceStats } from './evidence'
-import { ANALYSE_CALL_TIMEOUT_MS, callModel, criticEnabled, GeminiTimeoutError, isQuotaError, MODELS, PREMIA_READ_TIMEOUT_MS, THESIS_DEADLINE_MS } from './config'
+import { ANALYSE_CALL_TIMEOUT_MS, callAnalysisModel, callModel, criticEnabled, isQuotaError, MODELS, PREMIA_READ_TIMEOUT_MS, THESIS_DEADLINE_MS } from './config'
 import { applySignalSectionGuard } from './guard'
 import { runThesisPipeline } from './orchestrate'
 import { currentTimer } from './timing'
 
 export { applySignalSectionGuard }
 
-// General-purpose Gemini call used by the analyse route. One retry on failure (not after a timeout, which would double the wait);
-// callers choose the model from MODELS. Each attempt is capped: 12 s for premia_read, 25 s for everything else.
+// Bounded Gemini call used by the analyse route. The shared wrapper applies the
+// per-attempt timeout, exponential backoff, retry cap, and request circuit breaker.
 export async function generateContent(prompt: string, model: string = MODELS.premiaRead, label?: string): Promise<string> {
   const timeoutMs = label === 'premia_read' ? PREMIA_READ_TIMEOUT_MS : ANALYSE_CALL_TIMEOUT_MS
-  try {
-    const text = await callModel(model, prompt, { label, timeoutMs })
-    console.log('[Gemini] primary ok, chars:', text.length)
-    return text
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    console.warn('[Gemini] primary failed:', msg.slice(0, 200))
-    if (err instanceof GeminiTimeoutError) throw err
-    try {
-      const text = await callModel(model, prompt, { label, timeoutMs })
-      console.log('[Gemini] retry ok, chars:', text.length)
-      return text
-    } catch (retryErr) {
-      const rMsg = retryErr instanceof Error ? retryErr.message : String(retryErr)
-      console.error('[Gemini] retry also failed:', rMsg.slice(0, 200))
-      throw retryErr
-    }
-  }
+  const text = await callAnalysisModel(model, prompt, { label, timeoutMs })
+  console.log('[Gemini] analysis call ok, chars:', text.length)
+  return text
 }
 
 export type ThesisParams = {
