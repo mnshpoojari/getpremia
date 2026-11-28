@@ -11,7 +11,7 @@ import { buildFactsOnly } from '@/lib/thesis/validate'
 import { normaliseThesisMarkdown } from '@/lib/thesis/format'
 import { sourceGroups } from '@/lib/thesis/sourceGroups'
 import type { SectorContext } from '@/lib/queries/sectorContext'
-import { pluralize } from '@/lib/analysis/core'
+import { pluralize, resultsSectionState } from '@/lib/analysis/core'
 
 function useIsMobile(breakpoint = 700) {
   const [isMobile, setIsMobile] = useState(false)
@@ -1217,7 +1217,6 @@ function ResultsContent() {
   const [error, setError] = useState('')
   const [loadingStage, setLoadingStage] = useState(0)
   const [showLoadingScreen, setShowLoadingScreen] = useState(true)
-  const [revealed, setRevealed] = useState({ verdict: false, premiaRead: false, chart: false, market: false, narrative: false, evidence: false })
   const [pinPressed, setPinPressed] = useState(false)
   const [pinned,     setPinned]     = useState(false)
   const [thesisLoading, setThesisLoading] = useState(false)
@@ -1247,7 +1246,7 @@ function ResultsContent() {
     const observer = new IntersectionObserver(([entry]) => setStickyHeaderVisible(!entry.isIntersecting), { threshold: 0 })
     observer.observe(hero)
     return () => observer.disconnect()
-  }, [revealed.verdict])
+  }, [data])
 
   useEffect(() => {
     const nodes = Array.from(document.querySelectorAll<HTMLElement>('.results-page .fade-up'))
@@ -1267,7 +1266,7 @@ function ResultsContent() {
       observer.observe(node)
     })
     return () => observer.disconnect()
-  }, [revealed, data])
+  }, [data])
 
 
   // Superscript click: open the card, scroll to the line and briefly highlight it (no animation for reduced motion).
@@ -1335,12 +1334,6 @@ function ResultsContent() {
         const analysis = d.analysis as Analysis
         setData(analysis)
         setLoading(false)
-        setRevealed(r => ({ ...r, verdict: true }))
-        setTimeout(() => setRevealed(r => ({ ...r, premiaRead: true })), 200)
-        setTimeout(() => setRevealed(r => ({ ...r, chart: true })), 420)
-        setTimeout(() => setRevealed(r => ({ ...r, market: true })), 760)
-        setTimeout(() => setRevealed(r => ({ ...r, narrative: true })), 1100)
-        setTimeout(() => setRevealed(r => ({ ...r, evidence: true })), 1440)
         if (!analysis.narrative.fullAnalysis && analysis.narrative.fullAnalysisInputs) void loadThesis(analysis.narrative.fullAnalysisInputs)
       })
       .catch(e => { if (cancelled) return; setError(e instanceof Error ? e.message : 'Unknown error'); setLoading(false) })
@@ -1389,6 +1382,14 @@ function ResultsContent() {
   const policyItemsCount = Math.max(data?.deals.policy.length ?? 0, policyTimelineCount)
   const allTrackedCountsZero = Boolean(data && data.counts.core90d === 0 && (data.counts.mediaItems90d ?? 0) === 0 && sourceCount === 0)
   const hasTrackedChartSignal = Boolean((data?.counts.core12m ?? 0) >= (data?.rules.MIN_DEALS_FOR_CHART ?? 3))
+  const contextHasData = Boolean(data && (data.context.primer.some(section => section.claims.length > 0) || data.context.timeline.length > 0 || data.context.indicators.length > 0))
+  const sectionStates = {
+    chart: resultsSectionState({ loaded: Boolean(data), hasData: hasTrackedChartSignal }),
+    dealTape: resultsSectionState({ loaded: Boolean(data), hasData: Boolean(data?.deals.tape.length) }),
+    evidence: resultsSectionState({ loaded: Boolean(data), hasData: Boolean(data?.sources.evidence.length) }),
+    context: resultsSectionState({ loaded: Boolean(data), hasData: contextHasData }),
+    thresholds: resultsSectionState({ loaded: Boolean(data), hasData: Boolean(data?.thresholds) }),
+  }
   const buyerSampleCount = data?.parties.buyerSampleCount ?? data?.counts.core90d ?? 0
   const showRawCounts = buyerSampleCount < 10
   const v = data?.metrics.velocityRatio ?? 1
@@ -1619,7 +1620,7 @@ function ResultsContent() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
 
             {/* VERDICT + STATS */}
-            {revealed.verdict && data && meta ? (
+            {data && meta ? (
               <div className="fade-up">
                 <section id="results-hero" className="results-card results-verdict" style={{ '--stage': meta.color, '--stage-bg': meta.bg, '--stage-border': `color-mix(in srgb, ${meta.color} 55%, transparent)`, overflow: 'hidden' } as CSSProperties}>
                   <div style={{ position: 'relative' }}>
@@ -1630,17 +1631,8 @@ function ResultsContent() {
                     <div className="mini-label results-hero-kicker">Signal classification</div>
                     <h2 className="serif results-hero-title" style={{ fontSize: isMobile ? 30 : 42 }}>{meta.label}</h2>
                     {isThinData ? (() => {
-                      const mc = data.market
-                      const size = mc?.market_size.value != null ? `$${mc.market_size.value >= 1000 ? `${(mc.market_size.value / 1000).toFixed(1)}T` : `${mc.market_size.value.toFixed(1)}bn`} market (${mc.market_size.geography_scope ?? data.query.geography ?? 'scope unavailable'}, ${mc.market_size.year ?? 'year unavailable'})` : null
-                      const growth = mc?.cagr.value != null ? `${mc.cagr.value.toFixed(1)}% a year (${mc.cagr.geography_scope ?? data.query.geography ?? 'scope unavailable'}, ${mc.cagr.period ?? 'period unavailable'})` : null
-                      const sizeSource = data.context?.sources.find(source => source.title === 'Market size benchmark')
-                      const growthSource = data.context?.sources.find(source => source.title === 'CAGR benchmark')
                       return <div className="results-hero-description">
-                        <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}{size ? `: ${size}` : ''}{growth ? `${size ? ', growing at ' : ': reported growth is '}${growth}` : ''}. Deal tracking is thin, so this page leads with background research.</p>
-                        {(sizeSource || growthSource) && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 6, fontSize: 10 }}>
-                          {sizeSource && <a href={sizeSource.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--results-anchor-muted)' }}>Market size · {sizeSource.source} · {sizeSource.date} ↗</a>}
-                          {growthSource && <a href={growthSource.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--results-anchor-muted)' }}>CAGR · {growthSource.source} · {growthSource.date} ↗</a>}
-                        </div>}
+                        <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}. Deal tracking is thin; the sections below separate tracked evidence from sourced background context.</p>
                       </div>
                     })() : <p className="results-hero-description">{displayState === 'ESTABLISHED' && (data?.classification.tier === 'limited' || data?.classification.tier === 'insufficient') ? 'Activity is limited in our tracked sources, so this classification rests on a thin sample. Opportunity is in differentiation, not discovery.' : meta.blurb}</p>}
                   </div>
@@ -1657,12 +1649,12 @@ function ResultsContent() {
                 {data.note && <div role="status" className="results-card" style={{ marginTop: 10, padding: '10px 14px', fontSize: 12, lineHeight: 1.5, color: 'var(--ink-soft)', borderLeft: '3px solid var(--results-gold)' }}>
                   {data.note}
                 </div>}
-                {revealed.market && data.classification.lowDataMode && data.market && (
+                {data.classification.lowDataMode && data.market && (
                   <div className="fade-up results-prominent-benchmarks">
                     <MarketContextPanel data={data.market} isMobile={isMobile} prominent fallbackGeography={data.query.geography} />
                   </div>
                 )}
-                {isThinData && (data.context) && <div className="fade-up" style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+                {isThinData && (data.context) && <div className="fade-up" data-state={sectionStates.context} style={{ display: 'grid', gap: 12, marginTop: 12 }}>
                   <SectorPrimer context={(data.context)!} expanded />
                   <KeyIndicators context={(data.context)!} />
                   <SectorTimeline context={(data.context)!} />
@@ -1695,10 +1687,10 @@ function ResultsContent() {
                   Deal direction · {data.classification.direction} · {data.classification.strength} evidence
                 </p>}
                 {thematicStageRow}
-                <section className="results-card" aria-label="What would change this call" style={{ padding: '14px 16px', marginTop: 10 }}>
+                <section className="results-card" aria-label="What would change this call" data-state={sectionStates.thresholds} style={{ padding: '14px 16px', marginTop: 10 }}>
                   <div className="mini-label" style={{ marginBottom: 9 }}>WHAT WOULD CHANGE THIS CALL</div>
                   {[
-                    { label: `Directional classification · ${data.thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2} deals in 90 days`, current: data.counts.core90d, target: data.thresholds?.MIN_DEALS_FOR_DIRECTIONAL ?? 2 },
+                    { label: `Directional classification · ${data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} deals in 90 days`, current: data.counts.core90d, target: data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL },
                     { label: 'Stronger stage · tracked deals', current: data.counts.core90d, target: data.thresholds?.MIN_DEALS_FOR_STAGE ?? 3 },
                     { label: 'Stronger stage · distinct deal publishers', current: data.coverage.dealPublisherCount ?? 0, target: data.thresholds?.MIN_SOURCES_FOR_STAGE ?? 2 },
                   ].map(item => <div key={item.label} style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr auto' : 'minmax(0, 1fr) auto', gap: 8, alignItems: 'center', marginTop: 7, fontSize: 11 }}>
@@ -1708,6 +1700,7 @@ function ResultsContent() {
                       <div style={{ width: `${Math.min(100, item.current / item.target * 100)}%`, height: '100%', background: 'var(--results-gold)' }} />
                     </div>
                   </div>)}
+                  {data.counts.core90d < data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL && <p style={{ margin: '10px 0 0', fontSize: 11, lineHeight: 1.5, color: 'var(--ink-mute)' }}>Directional threshold not met: {data.counts.core90d} of {data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} core deals in 90 days.</p>}
                 </section>
                 {data.metrics.windowDisagreement && (
                   <p style={{ margin: '10px 0 0', padding: '9px 12px', borderLeft: '2px solid var(--results-gold)', background: 'var(--results-soft-gold)', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.5 }}>
@@ -1720,26 +1713,36 @@ function ResultsContent() {
                   </p>
                 )}
               </div>
-            ) : (
+            ) : loading ? (
               <SkeletonVerdict isMobile={isMobile} />
-            )}
+            ) : null}
 
             {/* PREMIA READ */}
-            {revealed.premiaRead && data && meta ? (
+            {data && meta ? (
               <div className="fade-up">
                 <section className="results-card results-read" aria-labelledby="premia-read-title">
                   <div id="premia-read-title" className="mini-label" style={{ color: 'var(--results-sage)', marginBottom: 12 }}>Premia read</div>
                   <p>
                     {data.narrative.premiaRead}
                   </p>
+                  {isThinData && (() => {
+                    const size = data.market?.market_size
+                    const cagr = data.market?.cagr
+                    const sizeValue = size?.value == null ? null : size.value >= 1000 ? `$${(size.value / 1000).toFixed(1)}T` : `$${size.value.toFixed(1)}bn`
+                    const contextItems = [
+                      sizeValue && size?.publication_date ? `Market-size projection: ${sizeValue} for ${size.geography_scope ?? data.query.geography}, ${size.year ?? 'period not stated'}; ${size.source_name ?? 'source'} published ${size.publication_date}.` : null,
+                      cagr?.value != null && cagr.publication_date ? `Growth projection: ${cagr.value.toFixed(1)}% CAGR for ${cagr.geography_scope ?? data.query.geography}, ${cagr.period ?? 'period not stated'}; ${cagr.source_name ?? 'source'} published ${cagr.publication_date}.` : null,
+                    ].filter(Boolean)
+                    return contextItems.length ? <p style={{ margin: '12px 0 0', paddingTop: 10, borderTop: '1px solid var(--results-line)', fontSize: 12, lineHeight: 1.6, color: 'var(--ink-soft)' }}><strong>Context:</strong> {contextItems.join(' ')}</p> : null
+                  })()}
                 </section>
               </div>
-            ) : (
+            ) : loading ? (
               <SkeletonPremiaRead />
-            )}
+            ) : null}
 
             {/* CHART + CONFIDENCE */}
-            {revealed.chart && data ? (
+            {data ? (
               <div className="fade-up">
                 <section style={{ display: 'grid', gridTemplateColumns: isMobile || isThinData ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) 280px', gap: 16, alignItems: 'start' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
@@ -1769,13 +1772,14 @@ function ResultsContent() {
                         Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}.
                       </p>
                     </div>}
-                    {!hasTrackedChartSignal && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
+                    {sectionStates.chart === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
                       The deal chart is withheld because the 12-month sample has {pluralize(data.counts.core12m, 'tracked deal')}; {data.rules.MIN_DEALS_FOR_CHART} are needed to chart a pattern. Individual tracked deals remain available below when present.
                     </div>}
                     {data.deals.tape.length > 0 && <SignalExplorer
                       deals={data.deals.tape}
                       analysisAsOf={data.metrics.analysisAsOf}
                     />}
+                    {sectionStates.dealTape === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-mute)', fontSize: 12, lineHeight: 1.55 }}>Deal tape unavailable: no dated tracked deals passed the scope and relevance checks.</div>}
                     {data.query.geography === 'India' && (data.deals.filings?.length ?? 0) > 0 && <>
                       <ResearchLanePanel title="EXCHANGE FILINGS · LAST 90 DAYS" items={data.deals.filings ?? []} />
                     </>}
@@ -1871,23 +1875,19 @@ function ResultsContent() {
                   )}
                 </section>
               </div>
-            ) : (
+            ) : sectionStates.chart === 'loading' && loading ? (
               <SkeletonChart isMobile={isMobile} />
-            )}
-
-            {loading && !data && (
-              <div style={{ height: 140, background: 'rgba(43,37,32,.03)', borderRadius: 14, border: '1px solid rgba(43,37,32,.07)' }} className="shimmer" />
-            )}
+            ) : null}
 
             {/* MARKET CONTEXT PANEL — after chart for data-rich searches */}
-            {revealed.market && !data?.classification.lowDataMode && data?.market && (
+            {!data?.classification.lowDataMode && data?.market && (
               <div className="fade-up">
                 <MarketContextPanel data={data.market} isMobile={isMobile} />
               </div>
             )}
 
             {/* NARRATIVE */}
-            {!isThinData && revealed.narrative && data ? (() => {
+            {!isThinData && data ? (() => {
               const three = data.narrative.threeThings ?? []
               const analysis = normaliseThesisMarkdown(data.narrative.fullAnalysis ?? '').split('\n\n').filter(Boolean)
               return (
@@ -1955,22 +1955,22 @@ function ResultsContent() {
                   )}
                 </div>
               )
-            })() : !isThinData ? (
+            })() : !isThinData && !data && loading ? (
               <SkeletonNarrative />
             ) : null}
 
             {/* EVIDENCE */}
-            {!isThinData && revealed.evidence && data ? (
+            {data ? (
               <div className="fade-up">
                 <section className="results-recent-evidence">
                   <div className="mono" style={{ fontSize: 10, letterSpacing: '.18em', color: 'var(--ink-mute)', marginBottom: 4 }}>WHAT&apos;S DRIVING THE SIGNAL</div>
                   <div className="results-subhead" style={{ marginBottom: 12 }}>Recent transactions &amp; mentions</div>
                   {data.sources.evidence.length === 0 ? (
-                    <div style={{ padding: '20px 24px', background: 'var(--results-surface)', borderRadius: 12, border: '1px solid var(--results-line)' }}>
+                    <div data-state={sectionStates.evidence} style={{ padding: '20px 24px', background: 'var(--results-surface)', borderRadius: 12, border: '1px solid var(--results-line)' }}>
                       <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-soft)', fontWeight: 500 }}>No additional deal evidence was captured by the tracked sources for this analysis.</p>
                     </div>
                   ) : (
-                    <div className="results-recent-list" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div className="results-recent-list" data-state={sectionStates.evidence} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {data.sources.evidence.map((item, i) => (
                         <a key={i} className="results-evidence-item" href={item.url} target="_blank" rel="noopener noreferrer"
                           style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 14, alignItems: 'center', background: 'var(--results-surface)', border: '1px solid var(--results-line)', borderRadius: 12, padding: '12px 16px', textDecoration: 'none' }}>
@@ -1997,11 +1997,11 @@ function ResultsContent() {
                   )}
                 </section>
               </div>
-            ) : !isThinData ? (
+            ) : loading ? (
               <SkeletonEvidence />
             ) : null}
 
-            {!isThinData && (data?.context)?.primer.length ? <SectorPrimer context={(data.context)!} /> : null}
+            {!isThinData && data?.context && <SectorPrimer context={data.context} />}
 
           </div>
         )}

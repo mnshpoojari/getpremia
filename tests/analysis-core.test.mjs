@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 import {
   ANALYSIS_RULES,
   classifyAnalysis,
+  buildThinDataPremiaRead,
   getWideningTierCounts,
   parseAnalysisQuery,
   pluralize,
   relevanceScore,
   tagDealScope,
   validateAnalysis,
+  validateNarrativeCounts,
+  resultsSectionState,
 } from '../lib/analysis/core.js'
 
 test('query parsing keeps recognized sector and geography across broad and narrow queries', () => {
@@ -93,6 +96,50 @@ test('classification is deterministic across 90-day, historical and widened tier
   assert.equal(classifyAnalysis({ core90d: 2, corePrior90d: 2, coreSources: 2 }).direction, 'Steady')
   assert.equal(classifyAnalysis({ core90d: 2, corePrior90d: 3, coreSources: 2 }).direction, 'Cooling')
   assert.equal(ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL, 2)
+})
+
+test('Defence and Aerospace fixture is early signal from the 12-month window, not a 90-day directional result', () => {
+  const evidence = { core90d: 1, core180d: 1, core12m: 2, widenedSector12m: 2, regionalDeals12m: 0, regional12m: 13, adjacent12m: 0, coreSources: 2 }
+  const classification = classifyAnalysis(evidence)
+  assert.equal(classification.direction, 'Early signal (limited data)')
+  assert.equal(classification.scope, 'core-12m')
+  assert.equal(classification.rule, 'early-signal-core-12m')
+  assert.equal(ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL, 2)
+  const analysis = {
+    query: { sector: 'Defence & Aerospace', geography: 'India' },
+    counts: { ...evidence },
+    rules: ANALYSIS_RULES,
+    classification,
+  }
+  const read = buildThinDataPremiaRead(analysis)
+  assert.match(read, /1 tracked deal in the last 90 days for Defence & Aerospace in India/)
+  assert.match(read, /2 tracked deals in the last 12 months/)
+  assert.match(read, /early signal only: the 90-day directional threshold is 2 deals/)
+  assert.equal(read.split(/[.!?]+/).filter(sentence => sentence.trim()).length, 2)
+  assert.equal(validateNarrativeCounts(read, analysis.counts, analysis.rules).valid, true)
+  assert.equal(validateNarrativeCounts(read.replace('1 tracked deal', '2 tracked deals'), analysis.counts, analysis.rules).valid, false)
+  assert.equal(validateNarrativeCounts(read.replace('threshold is 2 deals', 'threshold is 3 deals'), analysis.counts, analysis.rules).valid, false)
+})
+
+test('narrative count validator catches a count that differs from its matching Analysis window', () => {
+  const counts = { core90d: 1, core12m: 2 }
+  const rules = { MIN_CORE_DEALS_FOR_DIRECTIONAL: 2 }
+  assert.equal(validateNarrativeCounts('1 tracked deal in the last 90 days; 2 tracked deals in the last 12 months. The 90-day threshold is 2 deals.', counts, rules).valid, true)
+  const mismatch = validateNarrativeCounts('2 tracked deals in the last 90 days; 1 tracked deal in the last 12 months. The 90-day threshold is 2 deals.', counts, rules)
+  assert.equal(mismatch.valid, false)
+  assert.ok(mismatch.failures.some(failure => failure.includes('core90d')))
+  assert.ok(mismatch.failures.some(failure => failure.includes('core12m')))
+  assert.equal(validateNarrativeCounts('Tracked activity remains sparse.', counts, rules).valid, false)
+})
+
+test('completed thin-data sections resolve to explicit insufficient states, never loading skeletons', () => {
+  const sections = ['chart', 'dealTape', 'evidence', 'context', 'thresholds']
+  for (const section of sections) {
+    const state = resultsSectionState({ loaded: true, hasData: false })
+    assert.equal(state, 'insufficient', `${section} should resolve as insufficient after analysis loads`)
+    assert.notEqual(state, 'loading', `${section} must not retain a skeleton after analysis loads`)
+  }
+  assert.equal(resultsSectionState({ loaded: false, hasData: false }), 'loading')
 })
 
 test('validator catches count drift, duplicate claims, missing citations and unrelated context', () => {

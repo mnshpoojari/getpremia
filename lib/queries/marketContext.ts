@@ -8,6 +8,7 @@ export type MarketContextField = {
   source_name: string | null
   source_url: string | null
   geography_scope?: string | null
+  publication_date?: string | null
 }
 
 export type MarketContextResult = {

@@ -10,7 +10,7 @@ import { getMarketContext } from '@/lib/queries/marketContext'
 import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
 import { SIGNAL_THRESHOLDS, activeMonthsInWindow, calculateMomentum, getSignalTier, hasDocumentedPriorPeak, shouldShowDealTrend, shouldShowSignalGap, toPercentages } from '@/lib/signalLogic'
-import { ANALYSIS_RULES, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, tagDealScope, validateAnalysis } from '@/lib/analysis/core'
+import { ANALYSIS_RULES, buildThinDataPremiaRead, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, tagDealScope, validateAnalysis, validateNarrativeCounts } from '@/lib/analysis/core'
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
@@ -1467,8 +1467,14 @@ function filterMarketContextByScope(market: Awaited<ReturnType<typeof getMarketC
   const keyInsightIsRelevant = Boolean(market.key_insight && relevanceScore(market.key_insight, '', sector, geography).accepted)
   return {
     ...market,
-    market_size: scopedField(market.market_size),
-    cagr: scopedField(market.cagr),
+    market_size: {
+      ...scopedField(market.market_size),
+      publication_date: relevantSources.find(source => source.url === market.market_size.source_url)?.date ?? null,
+    },
+    cagr: {
+      ...scopedField(market.cagr),
+      publication_date: relevantSources.find(source => source.url === market.cagr.source_url)?.date ?? null,
+    },
     ev_revenue: scopedField(market.ev_revenue),
     ev_ebitda: scopedField(market.ev_ebitda),
     key_insight: keyInsightIsRelevant ? market.key_insight : null,
@@ -1938,27 +1944,12 @@ async function handleAnalyse(req: NextRequest) {
       ...publicLanes.policyItems.map(item => item.source),
       ...(sectorContext?.timeline ?? []).filter(item => item.tier === 'Regional context' && item.tag && policyTags.has(item.tag)).map(item => item.source),
     ].filter(Boolean))
-    const benchmarkParts = [
-      scopedMarketContext?.market_size.value != null
-        ? `reported market size of $${scopedMarketContext.market_size.value.toFixed(1)}bn (${scopedMarketContext.market_size.geography_scope ?? reportGeography}, ${scopedMarketContext.market_size.year ?? 'year not stated'})`
-        : null,
-      scopedMarketContext?.cagr.value != null
-        ? `${scopedMarketContext.cagr.value.toFixed(1)}% reported CAGR (${scopedMarketContext.cagr.geography_scope ?? reportGeography}, ${scopedMarketContext.cagr.period ?? 'period not stated'})`
-        : null,
-    ].filter((part): part is string => Boolean(part))
-    const benchmarkCitationIds = [
-      sectorContext?.sources.find(source => source.title === 'Market size benchmark')?.id,
-      sectorContext?.sources.find(source => source.title === 'CAGR benchmark')?.id,
-    ].filter((id): id is number => Number.isInteger(id))
-    const primerClaim = sectorContext?.primer.find(section => ['size_and_growth', 'structure', 'what_it_is'].includes(section.key))?.claims[0]
-    const citedPrimerClaim = primerClaim
-      ? `${primerClaim.text.replace(/[.!?]+$/, '')}${primerClaim.sourceIds.map(id => ` [${id}]`).join('')}`
-      : benchmarkParts.length ? `${sector} in ${reportGeography} has ${benchmarkParts.join(' and ')}${benchmarkCitationIds.map(id => ` [${id}]`).join('')}` : `The available background sources describe ${sector} in ${reportGeography}`
-    const thinDataRead = lowDataMode
-      ? `${citedPrimerClaim}. The exact-scope record contains ${pluralize(count90d, 'tracked deal')} in 90 days and ${pluralize(core12mCount, 'tracked deal')} in 12 months. Wider searches found ${pluralize(widenedSectorItems.length, 'sector-adjacent deal candidate')}, ${pluralize(regionalDealCount, 'regional deal')}, ${pluralize(regionalContextCount, 'relevant regional context item')}, and ${pluralize(adjacentTimelineCount, 'relevant adjacent-context item')} in the last 24 months. Wider items describe context, not a core deal trend; ${SIGNAL_THRESHOLDS.MIN_DEALS_FOR_DIRECTIONAL} core tracked deals in 90 days meet the existing directional threshold.`
+    const thinDataRead = buildThinDataPremiaRead(analysis)
+    const narrativeCountValidation = validateNarrativeCounts(thinDataRead, analysis.counts, analysis.rules)
+    if (!narrativeCountValidation.valid) console.error('[analysis-narrative-count-validator] failed; using canonical read:', narrativeCountValidation.failures)
+    const finalPremiaRead = lowDataMode
+      ? narrativeCountValidation.valid ? thinDataRead : buildThinDataPremiaRead(analysis)
       : premiaRead
-    const safeThinRead = `${sector} in ${geography}: ${benchmarkParts.join('; ') || 'no sourced sector benchmark passed relevance checks'}. The exact-scope record contains ${pluralize(count90d, 'tracked deal')} in 90 days and ${pluralize(core12mCount, 'tracked deal')} in 12 months. Widened evidence includes ${pluralize(widenedSectorItems.length, 'sector-adjacent candidate')} and ${pluralize(regionalTimelineCount + adjacentTimelineCount, 'relevant context item')}. The sample does not establish a market-wide trend; ${SIGNAL_THRESHOLDS.MIN_DEALS_FOR_DIRECTIONAL} core tracked deals in 90 days meet the directional threshold.`
-    const finalPremiaRead = lowDataMode ? (analysisValidation.valid ? thinDataRead : safeThinRead) : premiaRead
     const finalSignalAssessment = lowDataMode && classification.direction === 'Early signal (limited data)'
       ? { ...signalAssessment, verdict: 'EARLY SIGNAL (LIMITED DATA)', displayNote: `Evidence is limited and comes from ${analysis.classification.scopeLabel}. Wider evidence does not change the 90-day tracked-deal stage threshold.`, showRawVerdict: false }
       : signalAssessment
