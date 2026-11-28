@@ -1739,9 +1739,9 @@ function ResultsContent() {
             )}
 
             {/* CHART + CONFIDENCE */}
-            {revealed.chart && data && (!isThinData || hasTrackedChartSignal) ? (
+            {revealed.chart && data ? (
               <div className="fade-up">
-                <section style={{ display: 'grid', gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) 280px', gap: 16, alignItems: 'start' }}>
+                <section style={{ display: 'grid', gridTemplateColumns: isMobile || isThinData ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) 280px', gap: 16, alignItems: 'start' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
                     {hasTrackedChartSignal && <div className="results-card results-chart-card" style={{ padding: '16px 18px 14px' }}>
                       <div className="mini-label" style={{ marginBottom: 4, letterSpacing: '.14em' }}>Deal signals</div>
@@ -1768,6 +1768,9 @@ function ResultsContent() {
                       <p style={{ fontSize: 11, color: 'var(--ink-mute)', marginTop: 6, marginBottom: 0 }}>
                         Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}.
                       </p>
+                    </div>}
+                    {!hasTrackedChartSignal && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
+                      The deal chart is withheld because the 12-month sample has {pluralize(data.counts.core12m, 'tracked deal')}; {data.rules.MIN_DEALS_FOR_CHART} are needed to chart a pattern. Individual tracked deals remain available below when present.
                     </div>}
                     {data.deals.tape.length > 0 && <SignalExplorer
                       deals={data.deals.tape}
