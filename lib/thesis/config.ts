@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai'
 import { currentTimer } from './timing'
+import { retryAIRequest } from './aiRetry.js'
 import { GeminiTimeoutError, withModelTimeout } from './timeout.js'
 
 // Every Gemini model name used by the thesis flow and the analyse route lives here.
@@ -26,8 +27,44 @@ export function criticEnabled(): boolean {
 export const THESIS_DEADLINE_MS = 9_000
 
 // Per-call ceilings for Gemini calls made through generateContent (the analyse route). The thesis writer keeps THESIS_DEADLINE_MS.
-export const ANALYSE_CALL_TIMEOUT_MS = 25_000
-export const PREMIA_READ_TIMEOUT_MS = 12_000
+// Keep individual provider attempts short enough that a failed provider cannot
+// consume the route's full Vercel execution budget.
+export const ANALYSE_CALL_TIMEOUT_MS = 2_500
+export const PREMIA_READ_TIMEOUT_MS = 2_500
+export const AI_MAX_RETRIES = 2
+export const AI_RETRY_BASE_DELAY_MS = 250
+
+export type AIUnavailableReason = 'disabled' | 'rate_limit' | 'timeout' | 'provider'
+
+export class AIProviderUnavailableError extends Error {
+  readonly reason: AIUnavailableReason
+  constructor(reason: AIUnavailableReason, message?: string) {
+    super(message ?? `AI provider unavailable: ${reason}`)
+    this.name = 'AIProviderUnavailableError'
+    this.reason = reason
+  }
+}
+
+export function aiDisabled(): boolean {
+  return /^(?:1|true|yes|on)$/i.test(process.env.PREMIA_DISABLE_AI ?? '')
+}
+
+export function getAIStatusNote(): string | null {
+  const flags = currentTimer()?.flags
+  if (aiDisabled() || flags?.ai_disabled === true) {
+    return 'AI disabled by PREMIA_DISABLE_AI; deterministic fallbacks were used.'
+  }
+  if (flags?.ai_provider_unavailable === 'rate_limit') {
+    return 'Background research unavailable (provider rate limit); deterministic fallbacks were used.'
+  }
+  if (flags?.ai_provider_unavailable === 'timeout') {
+    return 'Background research unavailable (provider timeout); deterministic fallbacks were used.'
+  }
+  if (flags?.ai_provider_unavailable) {
+    return 'Background research unavailable (AI provider error); deterministic fallbacks were used.'
+  }
+  return null
+}
 
 export { GeminiTimeoutError }
 
@@ -60,6 +97,12 @@ type UsageMetadata = { thoughtsTokenCount?: number; candidatesTokenCount?: numbe
 // Gemini only. The installed SDK's types do not include thinkingConfig, but it forwards generationConfig as-is,
 // so thinkingBudget: 0 reaches the API; the reported thinking-token count is the proof.
 export async function callModel(model: string, prompt: string, opts: CallModelOptions = {}): Promise<string> {
+  if (aiDisabled()) {
+    if (currentTimer()) currentTimer()!.flags.ai_disabled = true
+    throw new AIProviderUnavailableError('disabled')
+  }
+  const priorFailure = currentTimer()?.flags.ai_provider_unavailable
+  if (priorFailure) throw new AIProviderUnavailableError(priorFailure as AIUnavailableReason)
   const generationConfig = {
     ...(opts.json ? { responseMimeType: 'application/json' } : {}),
     ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
@@ -80,5 +123,42 @@ export async function callModel(model: string, prompt: string, opts: CallModelOp
     if (isQuotaError(err)) currentTimer()?.noteQuota(model)
     throw err
   })
-  return withModelTimeout(call, opts.timeoutMs, opts.label ?? model)
+  return withModelTimeout(call, opts.timeoutMs ?? ANALYSE_CALL_TIMEOUT_MS, opts.label ?? model)
+}
+
+function retryable(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return isQuotaError(err) || /\b(?:408|500|502|503|504)\b|fetch failed|ECONNRESET|ETIMEDOUT|network error/i.test(message)
+}
+
+function failureReason(err: unknown): AIUnavailableReason {
+  if (err instanceof AIProviderUnavailableError) return err.reason
+  if (isQuotaError(err)) return 'rate_limit'
+  if (err instanceof GeminiTimeoutError || /timed out|timeout/i.test(err instanceof Error ? err.message : String(err))) return 'timeout'
+  return 'provider'
+}
+
+/** AI calls used by the analysis route: bounded attempts, exponential backoff, and a request-scoped circuit breaker. */
+export async function callAnalysisModel(model: string, prompt: string, opts: CallModelOptions = {}): Promise<string> {
+  if (aiDisabled()) {
+    if (currentTimer()) currentTimer()!.flags.ai_disabled = true
+    throw new AIProviderUnavailableError('disabled')
+  }
+  const existingFailure = currentTimer()?.flags.ai_provider_unavailable as AIUnavailableReason | undefined
+  if (existingFailure) throw new AIProviderUnavailableError(existingFailure)
+
+  let lastError: unknown
+  const timeoutMs = opts.timeoutMs ?? (opts.label === 'premia_read' ? PREMIA_READ_TIMEOUT_MS : ANALYSE_CALL_TIMEOUT_MS)
+  try {
+    return await retryAIRequest(
+      () => callModel(model, prompt, { ...opts, timeoutMs }),
+      { maxRetries: AI_MAX_RETRIES, baseDelayMs: AI_RETRY_BASE_DELAY_MS, isRetryable: retryable },
+    )
+  } catch (err) {
+    lastError = err
+  }
+
+  const reason = failureReason(lastError)
+  if (currentTimer()) currentTimer()!.flags.ai_provider_unavailable = reason
+  throw lastError instanceof Error ? lastError : new AIProviderUnavailableError(reason)
 }
