@@ -7,7 +7,8 @@ import MarketContextPanel from '@/components/MarketContextPanel'
 import type { MarketContextResult } from '@/lib/queries/marketContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { supabase } from '@/lib/supabase-client'
-import { buildFactsOnly } from '@/lib/thesis/validate'
+import { buildDeterministicSectorAnalysis } from '@/lib/thesis/deterministic'
+import { postThesisInputs } from '@/lib/thesis/client'
 import { normaliseThesisMarkdown } from '@/lib/thesis/format'
 import { sourceGroups } from '@/lib/thesis/sourceGroups'
 import type { SectorContext } from '@/lib/queries/sectorContext'
@@ -38,7 +39,7 @@ interface Analysis {
   deals: { chart: { month: string; deal_count: number; partial?: boolean }[]; tape: DealTapeItem[]; policy: LaneItem[]; filings: LaneItem[]; startupTrackers: LaneItem[] }
   market: MarketContextResult | null
   sources: { evidence: EvidenceItem[] }
-  narrative: { premiaRead: string; fullAnalysis: string; fullAnalysisSources: ThesisSource[]; fullAnalysisInputs?: Record<string, unknown>; why: string[]; threeThings: string[]; scenarioTriggers: { event: string; likelyImpact: string }[] }
+  narrative: { premiaRead: string; fullAnalysis: string; fullAnalysisSources: ThesisSource[]; fullAnalysisInputs: Record<string, unknown>; why: string[]; threeThings: string[]; scenarioTriggers: { event: string; likelyImpact: string }[] }
   parties: { buyerComposition?: Record<string, number>; buyerCounts: Record<string, number>; buyerSampleCount: number; buyerNames: string[] }
 }
 
@@ -1296,34 +1297,24 @@ function ResultsContent() {
       let sources: ThesisSource[] = []
       try {
         // 13 s so the server's 9 s deadline (plus cache write) is never cut off by the browser.
-        const r = await fetch('/api/thesis', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(inputs), signal: AbortSignal.timeout(THESIS_REQUEST_TIMEOUT_MS) })
+        const r = await postThesisInputs(inputs, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(THESIS_REQUEST_TIMEOUT_MS) }))
         if (r.ok) {
           const j = await r.json()
           text = typeof j.thesis === 'string' ? j.thesis : ''
           sources = Array.isArray(j.thesis_sources) ? j.thesis_sources : []
         }
-      } catch { /* fall through to the facts-only read */ }
+      } catch { /* use the deterministic two-section analysis */ }
       if (!text) {
-        // Never re-run the full analysis here: show the signal panels plus the facts-only read.
-        const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
-        const facts = buildFactsOnly({
-          count30d: num(inputs.count30d),
-          count90d: num(inputs.count90d),
-          count365d: num(inputs.count365d),
-          mediaCount90d: num(inputs.mediaCount90d),
-          sourceCount: num(inputs.sourceCount),
-          items: Array.isArray(inputs.synthesisItems) ? inputs.synthesisItems : [],
-          benchmarks: inputs.marketContext,
-        })
-        text = facts.text
-        sources = facts.sources
+        const fallback = buildDeterministicSectorAnalysis(inputs as Parameters<typeof buildDeterministicSectorAnalysis>[0], { providerUnavailable: true })
+        text = fallback.thesis
+        sources = fallback.thesis_sources
       }
       if (cancelled) return
       setData(prev => (prev ? { ...prev, narrative: { ...prev.narrative, fullAnalysis: text, fullAnalysisSources: sources } } : prev))
       setThesisLoading(false)
     }
 
-    postJson('/api/analyse', { thesis, skipThesis: true })
+    postJson('/api/analyse', { thesis })
       .then(async r => {
         const body = await r.json()
         if (!r.ok) throw new Error(typeof body.detail === 'string' ? body.detail : typeof body.error === 'string' ? body.error : `Analysis request failed (${r.status})`)
@@ -1334,7 +1325,7 @@ function ResultsContent() {
         const analysis = d.analysis as Analysis
         setData(analysis)
         setLoading(false)
-        if (!analysis.narrative.fullAnalysis && analysis.narrative.fullAnalysisInputs) void loadThesis(analysis.narrative.fullAnalysisInputs)
+        void loadThesis(analysis.narrative.fullAnalysisInputs)
       })
       .catch(e => { if (cancelled) return; setError(e instanceof Error ? e.message : 'Unknown error'); setLoading(false) })
     return () => { cancelled = true }
@@ -1887,7 +1878,7 @@ function ResultsContent() {
             )}
 
             {/* NARRATIVE */}
-            {!isThinData && data ? (() => {
+            {data ? (() => {
               const three = data.narrative.threeThings ?? []
               const analysis = normaliseThesisMarkdown(data.narrative.fullAnalysis ?? '').split('\n\n').filter(Boolean)
               return (
@@ -1904,14 +1895,14 @@ function ResultsContent() {
                   )}
                   {analysis.length === 0 && thesisLoading && (
                     <section className="results-card results-narrative-card results-longform">
-                      <div className="mini-label results-longform-kicker">Full analysis</div>
+                      <div className="mini-label results-longform-kicker">SECTOR ANALYSIS</div>
                       <div className="mono" style={{ fontSize: 11, letterSpacing: '.14em', color: 'var(--ink-mute)' }}>WRITING THE ANALYSIS…</div>
                       <SkeletonNarrative />
                     </section>
                   )}
                   {analysis.length > 0 && (
                     <section className="results-card results-narrative-card results-longform">
-                      <div className="mini-label results-longform-kicker">Full analysis</div>
+                      <div className="mini-label results-longform-kicker">SECTOR ANALYSIS</div>
                       <div
                         onMouseOver={event => {
                           const cite = (event.target as HTMLElement).closest<HTMLElement>('[data-cite]')
@@ -1955,7 +1946,7 @@ function ResultsContent() {
                   )}
                 </div>
               )
-            })() : !isThinData && !data && loading ? (
+            })() : !data && loading ? (
               <SkeletonNarrative />
             ) : null}
 

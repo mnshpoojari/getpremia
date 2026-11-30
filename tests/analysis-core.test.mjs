@@ -112,24 +112,27 @@ test('Defence and Aerospace fixture is early signal from the 12-month window, no
     classification,
   }
   const read = buildThinDataPremiaRead(analysis)
-  assert.match(read, /1 tracked deal in the last 90 days for Defence & Aerospace in India/)
-  assert.match(read, /2 tracked deals in the last 12 months/)
+  assert.match(read, /1 deal in the last 90 days for Defence & Aerospace in India/)
+  assert.match(read, /2 deals in the last 12 months/)
   assert.match(read, /early signal only: the 90-day directional threshold is 2 deals/)
   assert.equal(read.split(/[.!?]+/).filter(sentence => sentence.trim()).length, 2)
   assert.equal(validateNarrativeCounts(read, analysis.counts, analysis.rules).valid, true)
-  assert.equal(validateNarrativeCounts(read.replace('1 tracked deal', '2 tracked deals'), analysis.counts, analysis.rules).valid, false)
+  assert.equal(validateNarrativeCounts(read.replace('1 deal', '2 deals'), analysis.counts, analysis.rules).valid, false)
   assert.equal(validateNarrativeCounts(read.replace('threshold is 2 deals', 'threshold is 3 deals'), analysis.counts, analysis.rules).valid, false)
 })
 
 test('narrative count validator catches a count that differs from its matching Analysis window', () => {
   const counts = { core90d: 1, core12m: 2 }
   const rules = { MIN_CORE_DEALS_FOR_DIRECTIONAL: 2 }
-  assert.equal(validateNarrativeCounts('1 tracked deal in the last 90 days; 2 tracked deals in the last 12 months. The 90-day threshold is 2 deals.', counts, rules).valid, true)
-  const mismatch = validateNarrativeCounts('2 tracked deals in the last 90 days; 1 tracked deal in the last 12 months. The 90-day threshold is 2 deals.', counts, rules)
+  assert.equal(validateNarrativeCounts('1 deal in the last 90 days; 2 deals in the last 12 months. The 90-day threshold is 2 deals.', counts, rules).valid, true)
+  const mismatch = validateNarrativeCounts('2 deals in the last 90 days; 1 deal in the last 12 months. The 90-day threshold is 2 deals.', counts, rules)
   assert.equal(mismatch.valid, false)
   assert.ok(mismatch.failures.some(failure => failure.includes('core90d')))
   assert.ok(mismatch.failures.some(failure => failure.includes('core12m')))
   assert.equal(validateNarrativeCounts('Tracked activity remains sparse.', counts, rules).valid, false)
+  const extraNumber = validateNarrativeCounts('1 deal in the last 90 days; 2 deals in the last 12 months. The 90-day threshold is 2 deals. Coverage spans 2026.', counts, rules)
+  assert.equal(extraNumber.valid, false)
+  assert.ok(extraNumber.failures.some(failure => failure.includes('unvalidated narrative number 2026')))
 })
 
 test('completed thin-data sections resolve to explicit insufficient states, never loading skeletons', () => {

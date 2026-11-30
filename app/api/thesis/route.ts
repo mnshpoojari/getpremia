@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { generateThesis, type ThesisParams, type ThesisResult } from '@/lib/thesis'
 import { THESIS_DEADLINE_MS } from '@/lib/thesis/config'
@@ -135,6 +136,29 @@ export async function POST(req: NextRequest) {
   const marketContext = body.marketContext && typeof body.marketContext === 'object'
     ? (body.marketContext as ThesisParams['marketContext'])
     : null
+  const rawAnalysisContext = body.analysisContext && typeof body.analysisContext === 'object'
+    ? body.analysisContext as Record<string, unknown>
+    : null
+  const rawClassification = rawAnalysisContext?.classification && typeof rawAnalysisContext.classification === 'object'
+    ? rawAnalysisContext.classification as Record<string, unknown>
+    : null
+  const numericRecord = (value: unknown): Record<string, number> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1])))
+  }
+  const analysisContext: ThesisParams['analysisContext'] = rawClassification
+    ? {
+        classification: {
+          direction: str(rawClassification.direction, 80) ?? signalTier,
+          strength: str(rawClassification.strength, 40) ?? 'unknown',
+          scope: str(rawClassification.scope, 80) ?? 'unknown',
+          rule: str(rawClassification.rule, 120) ?? 'unknown',
+          scopeLabel: str(rawClassification.scopeLabel, 500) ?? 'not supplied',
+        },
+        counts: numericRecord(rawAnalysisContext?.counts),
+        rules: numericRecord(rawAnalysisContext?.rules),
+      }
+    : undefined
 
   try {
     const items = body.synthesisItems.slice(0, MAX_DEAL_ITEMS).flatMap((raw): ThesisParams['synthesisItems'] => {
@@ -147,6 +171,18 @@ export async function POST(req: NextRequest) {
         source: str(r.source, 200) ?? undefined,
       }]
     })
+    const backgroundSources = Array.isArray(body.backgroundSources) ? body.backgroundSources.slice(0, 12).flatMap((raw): NonNullable<ThesisParams['backgroundSources']> => {
+      if (!raw || typeof raw !== 'object') return []
+      const r = raw as Record<string, unknown>
+      const title = str(r.title, 300)
+      const content = str(r.content, 1200)
+      const source = str(r.source, 200)
+      const url = str(r.url, 1000)
+      const date = str(r.date, 40)
+      return title && content && source && url && date && /^https?:\/\//i.test(url)
+        ? [{ title, content, source, url, date }]
+        : []
+    }) : []
     const params: ThesisParams = {
       userInput,
       sector,
@@ -157,6 +193,8 @@ export async function POST(req: NextRequest) {
       count365d,
       mediaCount90d,
       synthesisItems: items,
+      backgroundSources,
+      analysisContext,
       marketContext,
       signalTier,
       confidencePercent,
@@ -164,6 +202,12 @@ export async function POST(req: NextRequest) {
       activeMonths,
       expansionDescription,
     }
+    const cacheIdentity = `${createHash('sha256').update(JSON.stringify({
+      version: 2,
+      signalTier,
+      analysisContext,
+      backgroundSourceUrls: backgroundSources.map(source => source.url),
+    })).digest('hex')}\n${userInput}`
     // Dev-only switch so the eval script can turn the critic on; production always follows THESIS_CRITIC_ENABLED.
     const criticOverride = process.env.NODE_ENV !== 'production' && typeof body.critic === 'boolean' ? body.critic : undefined
 
@@ -185,7 +229,7 @@ export async function POST(req: NextRequest) {
     if (criticOverride === undefined) {
       // The cache read and generation start together. On a hit the cached thesis is returned at once and
       // generation is stopped before the writer call; on a miss nothing has been lost waiting for the cache.
-      const cachePromise = timer.time('cache_read', () => readThesisCache(userInput))
+      const cachePromise = timer.time('cache_read', () => readThesisCache(cacheIdentity))
       const proceed = cachePromise.then(c => c === null)
       const generation = runWithTimer(timer, () => generateThesis(params, { deadlineAt: useDeadline, proceed }))
       generation.catch(() => undefined)
@@ -193,7 +237,7 @@ export async function POST(req: NextRequest) {
       if (cached) return respond(cached, { cache: 'hit' })
       const result = await generation
       await timer.time('cache_write', () => Promise.race([
-        writeThesisCache(userInput, result),
+        writeThesisCache(cacheIdentity, result),
         new Promise<void>(resolve => setTimeout(resolve, CACHE_WRITE_CAP_MS)),
       ]))
       return respond(result, resultLog(result, 'miss'))

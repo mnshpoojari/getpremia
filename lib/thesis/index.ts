@@ -1,8 +1,9 @@
 import type { MarketContextResult } from '@/lib/queries/marketContext'
-import { buildEvidence, type EvidenceDealInput, type EvidenceEntry, type EvidenceStats } from './evidence'
-import { ANALYSE_CALL_TIMEOUT_MS, callAnalysisModel, callModel, criticEnabled, isQuotaError, MODELS, PREMIA_READ_TIMEOUT_MS, THESIS_DEADLINE_MS } from './config'
+import { buildEvidence, type BackgroundEvidenceInput, type EvidenceDealInput, type EvidenceEntry, type EvidenceStats } from './evidence'
+import { aiDisabled, ANALYSE_CALL_TIMEOUT_MS, callAnalysisModel, callModel, criticEnabled, isQuotaError, MODELS, PREMIA_READ_TIMEOUT_MS, THESIS_DEADLINE_MS } from './config'
 import { applySignalSectionGuard } from './guard'
 import { runThesisPipeline } from './orchestrate'
+import { buildSectorOverviewPrompt, getSectorOverview, validateGeneratedSectorOverview } from './sectorOverview.js'
 import { currentTimer } from './timing'
 
 export { applySignalSectionGuard }
@@ -26,12 +27,20 @@ export type ThesisParams = {
   count365d: number
   mediaCount90d: number
   synthesisItems: { title?: string; url?: string; published_date?: string; source?: string }[]
+  backgroundSources?: BackgroundEvidenceInput[]
+  analysisContext?: {
+    classification: { direction: string; strength: string; scope: string; rule: string; scopeLabel: string }
+    counts: Record<string, number>
+    rules: Record<string, number>
+  }
   marketContext: MarketContextResult | null
   signalTier: string
   confidencePercent: number
   sourceCount: number
   activeMonths: number
   expansionDescription: string | null
+  sectorOverview?: string
+  sectorOverviewAttempted?: boolean
 }
 
 export type ThesisSource = {
@@ -87,6 +96,7 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
       sector: params.sector,
       geography: params.geography,
       dealItems: params.synthesisItems.filter((i): i is EvidenceDealInput => Boolean(i.title && i.url)),
+      backgroundSources: params.backgroundSources,
       marketContext: params.marketContext,
       budgetMs: opts.deadlineAt ? Math.max(0, Math.min(3_000, opts.deadlineAt - Date.now() - 6_000)) : undefined,
     })
@@ -100,6 +110,23 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
   // A cache hit decided elsewhere stops the run before the writer call, so a hit costs no writer quota.
   if (opts.proceed && !(await opts.proceed)) throw new ThesisSkipped()
   const useCritic = opts.critic ?? criticEnabled()
+
+  if (!getSectorOverview(params.sector)) {
+    params.sectorOverviewAttempted = true
+    const remaining = opts.deadlineAt ? opts.deadlineAt - Date.now() - 1_500 : 4_000
+    if (!aiDisabled() && remaining > 0) {
+      try {
+        const generatedOverview = await callModel(MODELS.writer, buildSectorOverviewPrompt(params.sector, params.geography), {
+          timeoutMs: Math.min(2_000, remaining),
+          label: 'sector_overview',
+          maxOutputTokens: 220,
+        })
+        params.sectorOverview = validateGeneratedSectorOverview(generatedOverview) ?? undefined
+      } catch {
+        // The deterministic neutral overview is used when this small optional call is unavailable.
+      }
+    }
+  }
 
   const result = await runThesisPipeline({
     params,

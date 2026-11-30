@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Parser from 'rss-parser'
-import { buildFactsOnly } from '@/lib/thesis/validate'
 import { generateContent } from '@/lib/thesis'
 import { MODELS, getAIStatusNote } from '@/lib/thesis/config'
 import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence'
@@ -10,7 +9,7 @@ import { getMarketContext } from '@/lib/queries/marketContext'
 import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
 import { SIGNAL_THRESHOLDS, activeMonthsInWindow, calculateMomentum, getSignalTier, hasDocumentedPriorPeak, shouldShowDealTrend, shouldShowSignalGap, toPercentages } from '@/lib/signalLogic'
-import { ANALYSIS_RULES, buildThinDataPremiaRead, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, tagDealScope, validateAnalysis, validateNarrativeCounts } from '@/lib/analysis/core'
+import { ANALYSIS_RULES, buildThinDataPremiaRead, citedBackgroundSources, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, tagDealScope, validateAnalysis, validateNarrativeCounts } from '@/lib/analysis/core'
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
@@ -1368,39 +1367,36 @@ async function generatePremiaRead(params: {
   headlines?: string[]
   count365d?: number
 }): Promise<string> {
-  const prompt = `Write a concise Premia Read for a sector analysis page.
+  const canonicalRead = () => buildThinDataPremiaRead({
+    query: { sector: params.sector, geography: params.geography },
+    counts: { core90d: params.count90d, core12m: params.count365d ?? params.count90d },
+    rules: ANALYSIS_RULES,
+    classification: {
+      direction: params.count90d >= ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL
+        ? 'Directional'
+        : (params.count365d ?? params.count90d) > 0 ? 'Early signal (limited data)' : 'Insufficient Data',
+    },
+  })
+  const prompt = `Write the Premia Read for a sector analysis page in exactly two plain-language sentences and no more than 70 words.
 
-Use exactly three sentences and no more than 70 words: (1) state the observed deal finding first, naming a tracked deal where available; (2) state what the evidence cannot establish; (3) state what evidence or change in the next 90-day window would change the call. No opener or filler.
+Sentence 1: give the verdict and core evidence with the requested sector and geography scope, including deal counts for the last 90 days and last 12 months. Phrase them as "N deals", not "N tracked deals". Sentence 2: explain why this classification follows from those counts and the 90-day directional threshold. No opener, filler, adjacent candidates, regional deals, or context-item counts; those belong in Evidence and Context.
 
 Rules:
 - Use only supplied tracked facts and headlines; do not add generic sector context or invent deal details.
 - With fewer than two tracked deals in the last 90 days, describe only observed items and do not infer a trend or assign a stage. Avoid "emerging theme", "early capital positioning", "durable", "institutional-led growth", and "suggests momentum".
 - Never conflict with the supplied classification or confuse product customers with M&A acquirers/investors.
 - Limited coverage means the sample may be incomplete, not that market activity is absent.
+- Every number in the read must be one of the supplied Analysis.counts window values or the Analysis.rules directional threshold. Do not introduce any other numeric figure.
 - Do not say deal flow leads media when mentions exceed deals, or that media leads deal flow when deals exceed mentions.
 - No recommendations, unsupported risks, or generic sector context. Banned filler: "it is worth noting", "robust", "landscape", "ecosystem", "transformative", "stakeholders", "well-positioned", "this underscores", "this highlights".
 
 Data:
-- Thesis: ${params.userInput}
 - Sector: ${params.sector}
 - Geography: ${params.geography}
-- Signal: ${params.consensusState}
-- Confidence badge: ${params.signalAssessment.badge}
-- Composite confidence: ${params.signalAssessment.confidence}
-- Thematic stage: ${params.thematicStage}
-- Narrative velocity: ${params.narrativeVelocityLabel}
-- Deals (90d): ${params.count90d} · Media mentions (90d): ${params.mediaCount90d}
-- Signal gap direction: ${gapDirectionLabel({ deals: params.count90d, media: params.mediaCount90d })}. Your view must agree with this direction: never say capital is moving ahead of the narrative when media mentions exceed deals, and never say narrative is outpacing capital when deals exceed media mentions.
-- Signal tier (controls how strong a claim may be): ${params.signalTier}. Tier wording to use: "${tierWording(params.signalTier)}". For a limited tier, give a cautious directional read tied to the observed deal/media counts; do not claim a confirmed market-wide trend, consensus, consolidation, or strong momentum. Never describe limited activity as sufficient or strong, and do not close with a generic risk such as "macroeconomic shocks"; name a specific risk drawn from the data above.
-- Independent sources tracked: ${params.sourceCount}
-- Tracked items: ${params.dataVolume}
-- Signal clarity: ${params.signalClarityScore}/100
-- Capital-to-narrative ratio: ${params.velocityRatio.toFixed(2)}x
-- Sector maturity: ${params.maturity}
-- Signal tier: ${params.signalTier}
-- Confidence percent: ${params.confidencePercent}%
-- Deal names/headlines (90 days first, then 12 months): ${(params.headlines ?? []).slice(0, 6).join(' | ') || 'No named tracked deals'}
-- Tracked deal count in 12 months: ${params.count365d ?? params.count90d}
+- Classification: ${params.count90d >= ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL ? 'Directional' : (params.count365d ?? params.count90d) > 0 ? 'Early signal (limited data)' : 'Insufficient Data'}
+- Analysis.counts.core90d: ${params.count90d}
+- Analysis.counts.core12m: ${params.count365d ?? params.count90d}
+- Analysis.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL: ${ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL}
 
 Return only one paragraph. No headers, no labels, no preamble.`
 
@@ -1419,7 +1415,7 @@ Return only one paragraph. No headers, no labels, no preamble.`
       const structure = premiaReadStructureViolation(text, { count90d: params.count90d })
       validationFailure = contradiction ? `contradicts the deal/media counts (${contradiction})`
         : tone ? `overstates or conflicts with thin evidence (${tone})`
-          : structure ?? (text.length <= 60 ? 'the read is too short' : '')
+          : structure ?? validateNarrativeCounts(text, { core90d: params.count90d, core12m: params.count365d ?? params.count90d }, ANALYSIS_RULES, [params.sector, params.geography]).failures[0] ?? (text.length <= 60 ? 'the read is too short' : '')
       if (!validationFailure) return text
       console.warn('[premia_read] consistency check failed:', validationFailure)
     } catch (error) {
@@ -1429,19 +1425,7 @@ Return only one paragraph. No headers, no labels, no preamble.`
     }
   }
   {
-    const dealCount = pluralize(params.count90d, 'tracked deal')
-    const dealVerb = params.count90d === 1 ? 'was' : 'were'
-    const mediaCount = pluralize(params.mediaCount90d, 'media mention')
-    const fallbacks: Record<ThematicStage, string> = {
-      'Directional': `${dealCount} ${dealVerb} reported in ${params.geography} ${params.sector} in the last 90 days. This small set cannot establish a market-wide direction. More independently sourced deals in the next 90-day window would strengthen or change this read.`,
-      'Exploratory': `The tracked record includes ${dealCount} and ${mediaCount} in ${params.geography} ${params.sector} in the last 90 days. This sample cannot establish a market-wide pattern. More independently sourced deals and coverage would change the call.`,
-      'Emerging': `Tracked activity in ${params.geography} ${params.sector} is classified as ${params.thematicStage} on the last 90 days. This classification reflects the tracked evidence and does not establish a broader market trend. A sustained change in deal count or source coverage would change the call.`,
-      'Consensus': `Tracked activity in ${params.geography} ${params.sector} is classified as ${params.thematicStage} on the last 90 days. This read describes the tracked signals and may not represent the full market. A material change in deal or media activity would change the classification.`,
-      'Crowded': `Tracked activity in ${params.geography} ${params.sector} is classified as ${params.thematicStage} on the last 90 days. The classification reflects observed deal and media counts, not every market participant. A sustained shift in either signal would change the call.`,
-      'Exhausted': `Tracked activity in ${params.geography} ${params.sector} is classified as ${params.thematicStage} on the last 90 days. This describes the observed signals and is not a forecast. Renewed deal activity or a change in media coverage would change the call.`,
-      'Insufficient data': `${dealCount} ${dealVerb} reported in ${params.geography} ${params.sector} in the last 90 days. This sample is too small to establish a market direction or stage. More independently sourced deals in the next 90-day window would allow a stronger call.`,
-    }
-    return fallbacks[params.thematicStage]
+    return canonicalRead()
   }
 }
 
@@ -1493,7 +1477,7 @@ export async function POST(req: NextRequest) {
 
 async function handleAnalyse(req: NextRequest) {
   try {
-    const { thesis, skipThesis } = await req.json()
+    const { thesis } = await req.json()
     if (!thesis?.trim()) {
       return NextResponse.json({ error: 'thesis is required' }, { status: 400 })
     }
@@ -1540,7 +1524,7 @@ async function handleAnalyse(req: NextRequest) {
       timed('media_count', async () => await withTimeout(getMediaMentionCount(raw_query, geography, sector, thesis), 14_000) ?? { score: 0, score30d: 0, uniqueSources: 0, sourceNames: [], headlines: [] }),
       timed('market_context', () => withTimeout(getMarketContext(sector, benchmarkGeography, raw_query), 14_000)),
       timed('public_lanes', async () => await withTimeout(getPublicResearchLanes(raw_query, geography), 14_000) ?? { policyItems: [], filingItems: [], startupItems: [] }),
-      skipThesis === true ? timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), 15_000)) : Promise.resolve(undefined),
+      timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), 15_000)),
     ]).then(r => r.slice(0, 6) as [Awaited<ReturnType<typeof classifyMaturity>>, Awaited<ReturnType<typeof getStoredSignalData>>, Awaited<ReturnType<typeof getDealData>>, Awaited<ReturnType<typeof getMediaMentionCount>>, Awaited<ReturnType<typeof getMarketContext>>, Awaited<ReturnType<typeof getPublicResearchLanes>>])
     const scopedMarketContext = filterMarketContextByScope(marketContext, sector, geography)
     // Prefer the richer of the stored and live query-specific deal sets. A
@@ -1815,36 +1799,8 @@ async function handleAnalyse(req: NextRequest) {
     ] : []
 
 
-    // Steps 5 + premia read in parallel
-    const thesisParams = {
-      userInput: thesis,
-      sector,
-      geography: reportGeography,
-      consensusState: consensus.state,
-      count30d,
-      count90d,
-      count365d,
-      mediaCount90d,
-      synthesisItems,
-      marketContext: scopedMarketContext,
-      signalTier,
-      confidencePercent,
-      sourceCount,
-      activeMonths,
-      expansionDescription,
-    }
-    // Without skipThesis the route returns a cheap facts-only read; the written thesis comes from /api/thesis.
-    const factsOnly = skipThesis === true ? null : buildFactsOnly({
-      count30d,
-      count90d,
-      count365d,
-      mediaCount90d,
-      sourceCount,
-      items: synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[],
-      benchmarks: scopedMarketContext,
-    })
-    const [thesisText, premiaRead] = await Promise.all([
-      Promise.resolve(factsOnly?.text ?? ''),
+    // Prepare thesis evidence alongside the Premia Read so /api/thesis can run for every classification.
+    const [premiaRead] = await Promise.all([
       timed('premia_read_total', async () => await withTimeout(generatePremiaRead({
         userInput: thesis,
         sector,
@@ -1865,16 +1821,13 @@ async function handleAnalyse(req: NextRequest) {
         confidencePercent,
         headlines: (synthesisItems as { title?: string }[]).map(i => i.title ?? '').filter((t): t is string => Boolean(t)),
       }), 9_000) ?? (count90d === 0
-        ? `No tracked deals were captured for ${sector} in ${reportGeography} in the last 90 days. This reflects the tracked source set and cannot establish sector-wide activity or direction. Two qualifying deals in 90 days would support a directional call.`
-        : `${pluralize(count90d, 'tracked deal')} ${count90d === 1 ? 'was' : 'were'} captured for ${sector} in ${reportGeography} in the last 90 days. This small tracked sample cannot establish sector-wide direction. Additional independently sourced deals in the next 90 days would change the call.`)),
-      // Resolve and extract the top deals now so the thesis step finds them in the deal-facts cache.
-      skipThesis === true
-        ? timed('deal_facts_prefetch', () => withTimeout(
-            prefetchDealFacts((synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[]).filter((i): i is { title: string; url: string; published_date?: string; source?: string } => Boolean(i.title && i.url)), { limit: 6, budgetMs: 8_000 }),
-            8_500,
-          ))
-        : Promise.resolve(undefined),
-    ]).then(r => [r[0], r[1]] as [string, string])
+        ? buildThinDataPremiaRead({ query: { sector, geography: reportGeography }, counts: { core90d: count90d, core12m: count12m }, rules: ANALYSIS_RULES, classification: { direction: count12m > 0 ? 'Early signal (limited data)' : 'Insufficient Data' } })
+        : buildThinDataPremiaRead({ query: { sector, geography: reportGeography }, counts: { core90d: count90d, core12m: count12m }, rules: ANALYSIS_RULES, classification: { direction: 'Directional' } }))),
+      timed('deal_facts_prefetch', () => withTimeout(
+        prefetchDealFacts((synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[]).filter((i): i is { title: string; url: string; published_date?: string; source?: string } => Boolean(i.title && i.url)), { limit: 6, budgetMs: 8_000 }),
+        8_500,
+      )),
+    ])
 
     // Thin pages need useful, explicitly non-deal context. Search is free RSS
     // plus existing public research; failure is isolated from deal classification.
@@ -1939,13 +1892,50 @@ async function handleAnalyse(req: NextRequest) {
     }
     const analysisValidation = validateAnalysis(analysis)
     if (!analysisValidation.valid) console.error('[analysis-validator] failed; using factual read:', analysisValidation.failures)
+    const backgroundSources = citedBackgroundSources(analysis.context).slice(0, 12).map((source: { title: string; content?: string; source: string; url: string; date: string }) => ({
+      title: source.title,
+      content: (source.content ?? source.title).slice(0, 1200),
+      source: source.source,
+      url: source.url,
+      date: source.date,
+    }))
+    const analysisContext = {
+      classification: {
+        direction: analysis.classification.direction,
+        strength: analysis.classification.strength,
+        scope: analysis.classification.scope,
+        rule: analysis.classification.rule,
+        scopeLabel: analysis.classification.scopeLabel,
+      },
+      counts: analysis.counts,
+      rules: analysis.rules,
+    }
+    const thesisParams = {
+      userInput: thesis,
+      sector,
+      geography: reportGeography,
+      consensusState: consensus.state,
+      count30d,
+      count90d,
+      count365d,
+      mediaCount90d,
+      synthesisItems,
+      backgroundSources,
+      analysisContext,
+      marketContext: scopedMarketContext,
+      signalTier,
+      confidencePercent,
+      sourceCount,
+      activeMonths,
+      expansionDescription,
+    }
     const policyTags = new Set(['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports', 'Official source'])
     const policySourceNames = new Set([
       ...publicLanes.policyItems.map(item => item.source),
       ...(sectorContext?.timeline ?? []).filter(item => item.tier === 'Regional context' && item.tag && policyTags.has(item.tag)).map(item => item.source),
     ].filter(Boolean))
     const thinDataRead = buildThinDataPremiaRead(analysis)
-    const narrativeCountValidation = validateNarrativeCounts(thinDataRead, analysis.counts, analysis.rules)
+    const narrativeCountValidation = validateNarrativeCounts(thinDataRead, analysis.counts, analysis.rules, [analysis.query.sector, analysis.query.geography])
     if (!narrativeCountValidation.valid) console.error('[analysis-narrative-count-validator] failed; using canonical read:', narrativeCountValidation.failures)
     const finalPremiaRead = lowDataMode
       ? narrativeCountValidation.valid ? thinDataRead : buildThinDataPremiaRead(analysis)
@@ -2016,9 +2006,9 @@ async function handleAnalyse(req: NextRequest) {
       sources: { evidence: evidenceItems },
       narrative: {
         premiaRead: finalPremiaRead,
-        fullAnalysis: thesisText,
-        fullAnalysisSources: factsOnly?.sources ?? [],
-        fullAnalysisInputs: skipThesis === true ? thesisParams : undefined,
+        fullAnalysis: '',
+        fullAnalysisSources: [],
+        fullAnalysisInputs: thesisParams,
         why: whyBullets,
         threeThings,
         scenarioTriggers,

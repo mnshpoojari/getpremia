@@ -78,6 +78,15 @@ export type EvidenceInput = {
   geography: string
   dealItems: EvidenceDealInput[]
   marketContext?: MarketContextResult | null
+  backgroundSources?: BackgroundEvidenceInput[]
+}
+
+export type BackgroundEvidenceInput = {
+  title: string
+  content: string
+  source: string
+  url: string
+  date: string
 }
 
 // ── Limits ─────────────────────────────────────────────────────────────────────
@@ -456,6 +465,9 @@ export async function buildEvidence(input: EvidenceInput & { budgetMs?: number }
   const counters: Counters = { searchCalls: 0, extractCalls: 0, extractUrls: 0, plainFetches: 0, geminiCalls: 0, gnTotal: 0, gnResolved: 0, articleText: 0 }
 
   const deals = pickDeals(input.dealItems ?? [])
+  const backgroundDrafts: EvidenceDraft[] = (input.backgroundSources ?? [])
+    .filter(source => source.title.trim() && source.content.trim() && source.source.trim() && source.date.trim() && isSafePublicUrl(source.url))
+    .map(source => ({ type: 'research_structure', text: `${source.title}: ${source.content}`, source: source.source, url: source.url, date: source.date }))
   // Start every deal as headline-only so a timeout still returns something honest.
   const dealDrafts: EvidenceDraft[] = deals.map(d => dealEvidenceEntry({ item: d, finalUrl: null, extraction: null }) as EvidenceDraft)
 
@@ -490,8 +502,11 @@ export async function buildEvidence(input: EvidenceInput & { budgetMs?: number }
     void writeCache(input.sector, input.geography, day, research)
   }
 
+  const otherEvidence = [...dealDrafts, ...research, ...(benchmarkEntries(input.marketContext) as EvidenceDraft[])]
+  const existingUrls = new Set(otherEvidence.map(entry => entry.url).filter((url): url is string => Boolean(url)))
   const entries = numberEntries([
     ...dealDrafts,
+    ...backgroundDrafts.filter(source => source.url && !existingUrls.has(source.url)),
     ...research,
     ...(benchmarkEntries(input.marketContext) as EvidenceDraft[]),
   ]) as EvidenceEntry[]
