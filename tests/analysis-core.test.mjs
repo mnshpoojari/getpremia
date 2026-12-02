@@ -48,6 +48,32 @@ test('sector-only and geography-only queries retain scope and supplied terms', (
   assert.deepEqual(unrecognized.provided_terms, ['AI', 'sovereign', 'compute', 'in', 'UAE'])
 })
 
+test('unrecognized sector queries preserve the user topic for search instead of replacing it with geography', () => {
+  const dogFood = parseAnalysisQuery('Dog Food in China')
+  assert.equal(dogFood.sector, 'Other')
+  assert.equal(dogFood.geography, 'China')
+  assert.equal(dogFood.raw_query, 'Dog Food')
+
+  const niche = parseAnalysisQuery('Search for mycelium packaging sector in Japan')
+  assert.equal(niche.geography, 'Japan')
+  assert.equal(niche.raw_query, 'mycelium packaging')
+})
+
+test('niche relevance requires the requested topic as well as the geography', () => {
+  assert.equal(relevanceScore("China's Zhongwei Semiconductor raises funding", '', 'Retail & Consumer', 'China', 'Dog Food').accepted, false)
+  assert.equal(relevanceScore('China dog food producer raises funding', '', 'Retail & Consumer', 'China', 'Dog Food').accepted, true)
+})
+
+test('deterministic Premia Read names the user niche rather than only the broad taxonomy bucket', () => {
+  const analysis = {
+    query: { sector: 'Retail & Consumer', raw_query: 'Dog Food', geography: 'China' },
+    counts: { core90d: 0, core12m: 0 },
+    rules: ANALYSIS_RULES,
+    classification: { direction: 'Insufficient Data' },
+  }
+  assert.match(buildThinDataPremiaRead(analysis), /for Dog Food in China/)
+})
+
 test('relevance gate rejects unrelated sources and accepts sources matching both dimensions', () => {
   assert.equal(relevanceScore('UAE security posture and Hormuz tensions', '', 'AI & Data Infrastructure', 'United Arab Emirates').accepted, false)
   assert.equal(relevanceScore('Body mass index study in the United Arab Emirates', '', 'AI & Data Infrastructure', 'United Arab Emirates').accepted, false)

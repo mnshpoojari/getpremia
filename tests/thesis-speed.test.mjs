@@ -66,6 +66,13 @@ test('early signal prompt prints the Analysis classification instead of the insu
   assert.doesNotMatch(prompt, /Signal tier: insufficient/)
 })
 
+test('writer prompt keeps an obscure requested niche central despite its broad category label', () => {
+  const prompt = buildWriterPrompt({ ...params, searchTopic: 'Dog Food' }, entries, '2026-11-29')
+  assert.match(prompt, /requested focus is "Dog Food"/)
+  assert.match(prompt, /the broader taxonomy label is only a grouping aid/)
+  assert.match(prompt, /Requested focus: Dog Food/)
+})
+
 test('writer call receives a timeout no larger than the remaining deadline', async () => {
   let seen
   const call = async (model, prompt, opts) => { seen = opts.timeoutMs; return draft }

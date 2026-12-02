@@ -76,6 +76,7 @@ export type EvidenceInput = {
   thesis: string
   sector: string
   geography: string
+  searchTopic?: string
   dealItems: EvidenceDealInput[]
   marketContext?: MarketContextResult | null
   backgroundSources?: BackgroundEvidenceInput[]
@@ -340,13 +341,14 @@ async function loadDealEvidence(
 
 type ResearchQuery = { type: EvidenceType; query: string }
 
-function researchQueries(sector: string, geography: string): ResearchQuery[] {
+function researchQueries(sector: string, geography: string, searchTopic = ''): ResearchQuery[] {
   const year = new Date().getFullYear()
+  const topic = searchTopic.trim() || sector
   return [
-    { type: 'research_regulation', query: `${sector} ${geography} regulator licensing rules regulation` },
-    { type: 'research_acquirers', query: `${sector} ${geography} leading companies operators brands producers market participants competitors market shares investors acquirers` },
-    { type: 'research_transactions', query: `${sector} ${geography} recent acquisitions transactions deals ${year - 1} ${year}` },
-    { type: 'research_structure', query: `${sector} ${geography} industry overview value chain business models demand drivers market size CAGR growth margins valuation multiples ${year - 1} ${year}` },
+    { type: 'research_regulation', query: `${topic} ${geography} regulator licensing rules regulation` },
+    { type: 'research_acquirers', query: `${topic} ${geography} leading companies operators brands producers market participants competitors investors acquirers` },
+    { type: 'research_transactions', query: `${topic} ${geography} recent acquisitions transactions deals ${year - 1} ${year}` },
+    { type: 'research_structure', query: `${topic} ${geography} industry overview value chain business models demand drivers market size CAGR growth margins valuation multiples ${year - 1} ${year}` },
   ]
 }
 
@@ -472,12 +474,16 @@ export async function buildEvidence(input: EvidenceInput & { budgetMs?: number }
   const dealDrafts: EvidenceDraft[] = deals.map(d => dealEvidenceEntry({ item: d, finalUrl: null, extraction: null }) as EvidenceDraft)
 
   const day = new Date().toISOString().slice(0, 10)
-  const queries = researchQueries(input.sector, input.geography)
+  const queries = researchQueries(input.sector, input.geography, input.searchTopic)
+  const topic = input.searchTopic?.trim()
+  const cacheSector = topic && topic.toLowerCase() !== input.sector.trim().toLowerCase()
+    ? `${input.sector}:topic:${createHash('sha256').update(topic.toLowerCase()).digest('hex').slice(0, 16)}`
+    : input.sector
   const researchSlots: EvidenceDraft[][] = queries.map(() => [])
   const researchState: { cache: EvidenceStats['research_cache']; complete: boolean } = { cache: 'skipped', complete: false }
 
   const researchTask = (async () => {
-    const cached = await readCache(input.sector, input.geography, day)
+    const cached = await readCache(cacheSector, input.geography, day)
     if (cached) {
       researchState.cache = 'hit'
       researchSlots[0] = cached
@@ -499,7 +505,7 @@ export async function buildEvidence(input: EvidenceInput & { budgetMs?: number }
 
   const research = researchSlots.reduce<EvidenceDraft[]>((all, slot) => all.concat(slot), [])
   if (researchState.cache === 'miss' && researchState.complete && !timedOut && research.length > 0) {
-    void writeCache(input.sector, input.geography, day, research)
+    void writeCache(cacheSector, input.geography, day, research)
   }
 
   const otherEvidence = [...dealDrafts, ...research, ...(benchmarkEntries(input.marketContext) as EvidenceDraft[])]

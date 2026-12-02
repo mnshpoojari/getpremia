@@ -113,6 +113,7 @@ export async function POST(req: NextRequest) {
 
   const userInput = str(body.userInput, 500)?.trim()
   const sector = str(body.sector, 200)
+  const searchTopic = str(body.searchTopic, 300)?.trim() || undefined
   const geography = str(body.geography, 200)
   const consensusState = str(body.consensusState, 100)
   const signalTier = str(body.signalTier, 50)
@@ -186,6 +187,7 @@ export async function POST(req: NextRequest) {
     const params: ThesisParams = {
       userInput,
       sector,
+      searchTopic,
       geography,
       consensusState,
       count30d,
@@ -205,6 +207,7 @@ export async function POST(req: NextRequest) {
     const cacheIdentity = `${createHash('sha256').update(JSON.stringify({
       version: 2,
       signalTier,
+      searchTopic,
       analysisContext,
       backgroundSourceUrls: backgroundSources.map(source => source.url),
     })).digest('hex')}\n${userInput}`

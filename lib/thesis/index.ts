@@ -21,6 +21,7 @@ export type ThesisParams = {
   userInput: string
   sector: string
   geography: string
+  searchTopic?: string
   consensusState: string
   count30d: number
   count90d: number
@@ -95,6 +96,7 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
       thesis: params.userInput,
       sector: params.sector,
       geography: params.geography,
+      searchTopic: params.searchTopic,
       dealItems: params.synthesisItems.filter((i): i is EvidenceDealInput => Boolean(i.title && i.url)),
       backgroundSources: params.backgroundSources,
       marketContext: params.marketContext,
@@ -116,7 +118,7 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
     const remaining = opts.deadlineAt ? opts.deadlineAt - Date.now() - 1_500 : 4_000
     if (!aiDisabled() && remaining > 0) {
       try {
-        const generatedOverview = await callModel(MODELS.writer, buildSectorOverviewPrompt(params.sector, params.geography), {
+        const generatedOverview = await callModel(MODELS.writer, buildSectorOverviewPrompt(params.sector, params.geography, params.searchTopic), {
           timeoutMs: Math.min(2_000, remaining),
           label: 'sector_overview',
           maxOutputTokens: 220,

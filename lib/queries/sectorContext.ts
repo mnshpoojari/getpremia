@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { MarketContextResult } from './marketContext'
 import { relevanceScore } from '../analysis/core'
 import { callAnalysisModel, MODELS } from '../thesis/config'
@@ -118,9 +119,10 @@ const OFFICIAL_POLICY_DOMAINS: Record<string, string[]> = {
 function queryProfile(sector: string, geography: string, query = '') {
   const key = sector.toLowerCase()
   const request = query.toLowerCase()
+  const customTopic = request.trim() && request.replace(/[^a-z0-9]+/g, ' ').trim() !== key.replace(/[^a-z0-9]+/g, ' ').trim()
   const isAI = /\b(ai|artificial intelligence)\b/.test(key) || /\b(ai|artificial intelligence)\b/.test(request)
-  const synonyms = isAI ? `artificial intelligence generative AI machine learning data centres cloud computing ${geography} technology investment` : key.includes('logistic') ? 'supply chain freight forwarding last mile warehousing cold chain 3PL' : key.includes('defen') || key.includes('aerospace') ? 'defence aerospace aircraft military manufacturing' : key.includes('energy') ? 'renewable power electricity energy transition' : `${sector} investment companies market`
-  const policy = isAI ? `${geography} national artificial intelligence strategy government AI policy regulation data protection investment` : key.includes('logistic') ? 'transport infrastructure logistics policy ports trade' : key.includes('defen') ? 'defence procurement budget indigenisation export policy' : key.includes('energy') ? 'energy policy regulation infrastructure' : `${sector} policy regulation investment`
+  const synonyms = customTopic ? `${query} ${geography} companies producers brands competition value chain market` : isAI ? `artificial intelligence generative AI machine learning data centres cloud computing ${geography} technology investment` : key.includes('logistic') ? 'supply chain freight forwarding last mile warehousing cold chain 3PL' : key.includes('defen') || key.includes('aerospace') ? 'defence aerospace aircraft military manufacturing' : key.includes('energy') ? 'renewable power electricity energy transition' : `${sector} investment companies market`
+  const policy = customTopic ? `${query} ${geography} regulation standards licensing policy` : isAI ? `${geography} national artificial intelligence strategy government AI policy regulation data protection investment` : key.includes('logistic') ? 'transport infrastructure logistics policy ports trade' : key.includes('defen') ? 'defence procurement budget indigenisation export policy' : key.includes('energy') ? 'energy policy regulation infrastructure' : `${sector} policy regulation investment`
   return { synonyms, policy }
 }
 
@@ -129,8 +131,15 @@ function isRelevantContextItem(item: { title: string; content?: string }, sector
   // Require both sector and geography signals in the item itself before any
   // source can enter the primer, timeline, or citation list.
   const resolvedGeography = researchGeography(geography, query)
-  const result = relevanceScore(item.title, item.content ?? '', sector, resolvedGeography)
-  return result.accepted
+  return relevanceScore(item.title, item.content ?? '', sector, resolvedGeography, query).accepted
+}
+
+function contextCacheScope(sector: string, query: string) {
+  const topic = query.trim().toLowerCase().replace(/\s+/g, ' ')
+  const normalizedSector = sector.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  return topic && topic.replace(/[^a-z0-9]+/g, ' ').trim() !== normalizedSector
+    ? `${sector}:topic:${createHash('sha256').update(topic).digest('hex').slice(0, 16)}`
+    : sector
 }
 
 function sanitizeCachedContext(context: SectorContext, sector: string, geography: string, query: string): SectorContext {
@@ -160,13 +169,13 @@ function localQueriesFor(sector: string, geography: string, query = '') {
       ? ['defence aerospace investment', 'pertahanan dirgantara investasi', 'quốc phòng hàng không đầu tư', 'กลาโหม การบิน ลงทุน', 'pertahanan aeroangkasa pelaburan', 'defence aerospace investment']
       : normalized.includes('energy')
         ? ['energy electricity investment', 'energi listrik investasi', 'năng lượng điện đầu tư', 'พลังงาน ไฟฟ้า ลงทุน', 'tenaga elektrik pelaburan', 'energy electricity investment']
-        : [`${sector} investment company`, `${sector} investasi perusahaan`, `${sector} đầu tư doanh nghiệp`, `${sector} ลงทุน บริษัท`, `${sector} pelaburan syarikat`, `${sector} investment company`]
+        : [`${query || sector} investment company`, `${query || sector} investasi perusahaan`, `${query || sector} đầu tư doanh nghiệp`, `${query || sector} ลงทุน บริษัท`, `${query || sector} pelaburan syarikat`, `${query || sector} investment company`]
   return base.map((item, index) => ({ ...item, query: localTerms[index] ?? item.query }))
 }
 
-async function cachedContext(sector: string, geography: string): Promise<SectorContext | null> {
+async function cachedContext(sector: string, geography: string, query = ''): Promise<SectorContext | null> {
   if (!SB_URL || !SB_KEY) return null
-  const key = `sector-context:${sector}`
+  const key = `sector-context:${contextCacheScope(sector, query)}`
   const params = new URLSearchParams({ select: 'result,fetched_at', sector: `eq.${key}`, geography: `eq.${geography}`, limit: '1' })
   try {
     const res = await fetch(`${SB_URL}/rest/v1/market_context_cache?${params}`, { headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` }, signal: AbortSignal.timeout(1800), cache: 'no-store' })
@@ -176,9 +185,9 @@ async function cachedContext(sector: string, geography: string): Promise<SectorC
   } catch { return null }
 }
 
-async function cacheContext(sector: string, geography: string, result: SectorContext) {
+async function cacheContext(sector: string, geography: string, result: SectorContext, query = '') {
   if (!SB_URL || !SB_KEY) return
-  const key = `sector-context:${sector}`
+  const key = `sector-context:${contextCacheScope(sector, query)}`
   try {
     await fetch(`${SB_URL}/rest/v1/market_context_cache`, {
       method: 'POST', headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' },
@@ -187,12 +196,12 @@ async function cacheContext(sector: string, geography: string, result: SectorCon
   } catch { /* cache is an optimization; search results remain usable */ }
 }
 
-function collectPrimerSources(sector: string, geography: string, market: MarketContextResult | null, newsSources: ContextSource[]): IdentifiedContextSource[] {
+function collectPrimerSources(sector: string, geography: string, market: MarketContextResult | null, newsSources: ContextSource[], query = ''): IdentifiedContextSource[] {
   return [
     ...primerSources(market, sector, geography).filter(source => source.date && source.url),
     ...newsSources.filter(source => source.date && source.url && source.content).map(source => ({ ...source, content: source.content ?? '' })),
   ].filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
-    .filter(source => isRelevantContextItem(source, sector, geography, `${sector} ${geography}`))
+    .filter(source => isRelevantContextItem(source, sector, geography, query))
     .slice(0, 18).map((source, index) => ({ ...source, id: index + 1 }))
 }
 
@@ -312,7 +321,7 @@ export async function getSectorContext(params: {
 }): Promise<SectorContext> {
   const searchGeography = researchGeography(params.geography, params.query)
   const profile = queryProfile(params.sector, searchGeography, params.query)
-  const cached = await cachedContext(params.sector, searchGeography)
+  const cached = await cachedContext(params.sector, searchGeography, params.query ?? '')
   if (cached) {
     const safeCached = sanitizeCachedContext(cached, params.sector, searchGeography, params.query ?? '')
     const nowMs = Date.now() - 2 * 365 * 24 * 60 * 60 * 1000
@@ -441,7 +450,7 @@ export async function getSectorContext(params: {
   if (params.filingItems?.length) steps.push('exchange filings')
   if (params.startupItems?.length) steps.push('startup funding trackers')
   const newsSources = [...timelineNews, ...policyTimeline, ...laneTimeline].map(item => ({ title: item.title, url: item.url, source: item.source, date: item.date, content: item.content }))
-  const sources = collectPrimerSources(params.sector, searchGeography, params.market, newsSources)
+  const sources = collectPrimerSources(params.sector, searchGeography, params.market, newsSources, params.query ?? '')
   const [primer, indicators] = await Promise.all([
     buildPrimer(params.sector, searchGeography, params.market, sources),
     fetchIndicators(searchGeography, params.sector),
@@ -451,7 +460,7 @@ export async function getSectorContext(params: {
   const laneTag = externalCount ? `${externalCount} regional/adjacent items` : 'no regional/adjacent items'
   const searchSummary = `Searched: ${steps.join(', ')}. Found ${laneTag}.${searchedQueryCount ? ` ${searchedQueryCount} free RSS queries.` : ''}`
   const result = { primer, sources, timeline: [...tracked, ...regionalDeals, ...timelineNews, ...policyTimeline, ...laneTimeline].filter((item, index, all) => all.findIndex(candidate => candidate.url === item.url) === index).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15), searchSummary, searchedSteps: steps, indicators }
-  void cacheContext(params.sector, searchGeography, result)
+  void cacheContext(params.sector, searchGeography, result, params.query ?? '')
   return result
 }
 

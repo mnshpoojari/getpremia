@@ -272,9 +272,9 @@ async function supabaseRest<T>(path: string): Promise<T> {
 function titleMatchesQuery(title: string, snippet: string | null | undefined, rawQuery: string): boolean {
   const text = `${title} ${snippet ?? ''}`.toLowerCase()
   const terms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
-    .filter(w => w.length > 3 && !GEO_STOP_TERMS.has(w))
+    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
   if (terms.length === 0) return true
-  return terms.some(term => text.includes(term))
+  return terms.every(term => text.includes(term))
 }
 
 function roleFilterParam(column: string): string {
@@ -480,7 +480,7 @@ const GEO_STOP_TERMS = new Set([
 function isTopicRelevant(title: string, rawQuery: string): boolean {
   const t = title.toLowerCase()
   const terms = rawQuery.toLowerCase().replace(/[^a-z\s]/g, '').split(/\s+/)
-    .filter(w => w.length > 3 && !GEO_STOP_TERMS.has(w))
+    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
   if (terms.length === 0) return true
   return terms.every(term => t.includes(term))
 }
@@ -508,8 +508,8 @@ function heuristicItemRelevance(
     .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
   const text = title.toLowerCase()
   const targetText = mode === 'deal' ? inferDealTargetText(title) : null
-  const lexical = relevanceScore(title, '', sector, geography)
-  const targetLexical = targetText ? relevanceScore(targetText, '', sector, geography) : lexical
+  const lexical = relevanceScore(title, '', sector, geography, rawQuery)
+  const targetLexical = targetText ? relevanceScore(targetText, '', sector, geography, rawQuery) : lexical
   const sectorMatch = sector === 'Other'
     ? (geography !== 'Other' || queryTerms.some(term => text.includes(term)))
     : mode === 'deal' ? Boolean(targetText && targetLexical.sectorHit) : lexical.sectorHit
@@ -1350,6 +1350,7 @@ function calculateSignalAssessment(params: {
 async function generatePremiaRead(params: {
   userInput: string
   sector: string
+  searchTopic: string
   geography: string
   consensusState: string
   signalAssessment: SignalAssessment
@@ -1367,8 +1368,9 @@ async function generatePremiaRead(params: {
   headlines?: string[]
   count365d?: number
 }): Promise<string> {
+  const focus = params.searchTopic || params.sector
   const canonicalRead = () => buildThinDataPremiaRead({
-    query: { sector: params.sector, geography: params.geography },
+    query: { sector: focus, geography: params.geography },
     counts: { core90d: params.count90d, core12m: params.count365d ?? params.count90d },
     rules: ANALYSIS_RULES,
     classification: {
@@ -1391,7 +1393,8 @@ Rules:
 - No recommendations, unsupported risks, or generic sector context. Banned filler: "it is worth noting", "robust", "landscape", "ecosystem", "transformative", "stakeholders", "well-positioned", "this underscores", "this highlights".
 
 Data:
-- Sector: ${params.sector}
+- Requested sector or niche: ${focus}
+- Broad classification category: ${params.sector}
 - Geography: ${params.geography}
 - Classification: ${params.count90d >= ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL ? 'Directional' : (params.count365d ?? params.count90d) > 0 ? 'Early signal (limited data)' : 'Insufficient Data'}
 - Analysis.counts.core90d: ${params.count90d}
@@ -1441,14 +1444,14 @@ async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined>
   }
 }
 
-function filterMarketContextByScope(market: Awaited<ReturnType<typeof getMarketContext>>, sector: string, geography: string) {
+function filterMarketContextByScope(market: Awaited<ReturnType<typeof getMarketContext>>, sector: string, geography: string, searchTopic = '') {
   if (!market) return null
-  const relevantSources = (market.research_sources ?? []).filter(source => relevanceScore(source.title, source.content, sector, geography).accepted)
+  const relevantSources = (market.research_sources ?? []).filter(source => relevanceScore(source.title, source.content, sector, geography, searchTopic).accepted)
   const sourceUrls = new Set(relevantSources.map(source => source.url))
   const scopedField = <T extends { source_url: string | null }>(field: T) => field.source_url && sourceUrls.has(field.source_url)
     ? field
     : { ...field, value: null, source_name: null, source_url: null }
-  const keyInsightIsRelevant = Boolean(market.key_insight && relevanceScore(market.key_insight, '', sector, geography).accepted)
+  const keyInsightIsRelevant = Boolean(market.key_insight && relevanceScore(market.key_insight, '', sector, geography, searchTopic).accepted)
   return {
     ...market,
     market_size: {
@@ -1526,7 +1529,7 @@ async function handleAnalyse(req: NextRequest) {
       timed('public_lanes', async () => await withTimeout(getPublicResearchLanes(raw_query, geography), 14_000) ?? { policyItems: [], filingItems: [], startupItems: [] }),
       timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), 15_000)),
     ]).then(r => r.slice(0, 6) as [Awaited<ReturnType<typeof classifyMaturity>>, Awaited<ReturnType<typeof getStoredSignalData>>, Awaited<ReturnType<typeof getDealData>>, Awaited<ReturnType<typeof getMediaMentionCount>>, Awaited<ReturnType<typeof getMarketContext>>, Awaited<ReturnType<typeof getPublicResearchLanes>>])
-    const scopedMarketContext = filterMarketContextByScope(marketContext, sector, geography)
+    const scopedMarketContext = filterMarketContextByScope(marketContext, sector, geography, raw_query)
     // Prefer the richer of the stored and live query-specific deal sets. A
     // stored media match must not mask deals found by the live search.
     const dealData = storedSignalData?.dealData && storedSignalData.dealData.count90d >= fallbackDealData.count90d
@@ -1804,6 +1807,7 @@ async function handleAnalyse(req: NextRequest) {
       timed('premia_read_total', async () => await withTimeout(generatePremiaRead({
         userInput: thesis,
         sector,
+        searchTopic: raw_query,
         geography: reportGeography,
         consensusState: consensus.state,
         signalAssessment,
@@ -1834,7 +1838,7 @@ async function handleAnalyse(req: NextRequest) {
     const sectorContextResult = await withTimeout(getSectorContext({
       sector,
       geography: reportGeography,
-      query: `${thesis} ${raw_query}`,
+      query: raw_query,
       market: scopedMarketContext,
       trackedDeals: enrichedDealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
       regionalDeals: (regionalDealData?.dealTapeItems ?? []).filter(item => !enrichedDealTapeItems.some(core => core.url === item.url)).map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
@@ -1913,6 +1917,7 @@ async function handleAnalyse(req: NextRequest) {
     const thesisParams = {
       userInput: thesis,
       sector,
+      searchTopic: raw_query,
       geography: reportGeography,
       consensusState: consensus.state,
       count30d,
