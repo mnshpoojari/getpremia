@@ -344,9 +344,9 @@ function researchQueries(sector: string, geography: string): ResearchQuery[] {
   const year = new Date().getFullYear()
   return [
     { type: 'research_regulation', query: `${sector} ${geography} regulator licensing rules regulation` },
-    { type: 'research_acquirers', query: `${sector} ${geography} main acquirers investors private equity strategic buyers` },
+    { type: 'research_acquirers', query: `${sector} ${geography} leading companies operators brands producers market participants competitors market shares investors acquirers` },
     { type: 'research_transactions', query: `${sector} ${geography} recent acquisitions transactions deals ${year - 1} ${year}` },
-    { type: 'research_structure', query: `${sector} ${geography} industry overview how the sector works typical buyers sellers deal structure ${year - 1} ${year}` },
+    { type: 'research_structure', query: `${sector} ${geography} industry overview value chain business models demand drivers market size CAGR growth margins valuation multiples ${year - 1} ${year}` },
   ]
 }
 
