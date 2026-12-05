@@ -80,35 +80,39 @@ export async function POST(req: NextRequest) {
   const deadlineAt = requestStart + THESIS_DEADLINE_MS
   const timer = new StageTimer()
   warmSupabase()
+  const earlyJson = (payload: Record<string, unknown>, status: number) => {
+    timer.logGeminiSummary()
+    return NextResponse.json(payload, { status })
+  }
 
   const checksStart = Date.now()
   if (!originAllowed(req)) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    return earlyJson({ error: 'Forbidden' }, 403)
   }
   if (rateLimited(clientIp(req))) {
-    return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+    return earlyJson({ error: 'Too many requests' }, 429)
   }
   timer.add('origin_rate_check', checksStart, Date.now())
 
   const declared = Number(req.headers.get('content-length') ?? 0)
   if (declared > MAX_BODY_BYTES) {
-    return NextResponse.json({ error: 'Request too large' }, { status: 413 })
+    return earlyJson({ error: 'Request too large' }, 413)
   }
   const bodyStart = Date.now()
   const raw = await req.text()
   timer.add('body_read', bodyStart, Date.now())
   if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
-    return NextResponse.json({ error: 'Request too large' }, { status: 413 })
+    return earlyJson({ error: 'Request too large' }, 413)
   }
 
   let body: Record<string, unknown>
   try {
     body = JSON.parse(raw)
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    return earlyJson({ error: 'Invalid JSON' }, 400)
   }
   if (!body || typeof body !== 'object') {
-    return NextResponse.json({ error: 'Invalid body' }, { status: 400 })
+    return earlyJson({ error: 'Invalid body' }, 400)
   }
 
   const userInput = str(body.userInput, 500)?.trim()
@@ -133,7 +137,7 @@ export async function POST(req: NextRequest) {
     confidencePercent === null || sourceCount === null || activeMonths === null ||
     !Array.isArray(body.synthesisItems)
   ) {
-    return NextResponse.json({ error: 'Missing or invalid fields' }, { status: 400 })
+    return earlyJson({ error: 'Missing or invalid fields' }, 400)
   }
 
   const expansionDescription = body.expansionDescription == null ? null : str(body.expansionDescription, 1000)
@@ -232,6 +236,7 @@ export async function POST(req: NextRequest) {
         ...timer.summary(),
         handler_ms: Date.now() - requestStart,
       }))
+      timer.logGeminiSummary()
       return new NextResponse(body, { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
 
@@ -255,6 +260,7 @@ export async function POST(req: NextRequest) {
     return respond(result, resultLog(result, 'bypass'))
   } catch (error: unknown) {
     console.error('Thesis error:', error instanceof Error ? error.message : error)
+    timer.logGeminiSummary()
     return NextResponse.json({ error: 'Thesis generation failed' }, { status: 500 })
   }
 }

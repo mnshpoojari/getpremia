@@ -1,13 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildFallbackBriefing, buildSynthesisPrompt, BRIEFING_LABELS } from '../lib/thesis/synthesisPrompt.ts'
+import { buildUnavailableBriefing, buildSynthesisPrompt, BRIEFING_LABELS } from '../lib/thesis/synthesisPrompt.ts'
 import { parseSynthesisBriefing } from '../lib/thesis/format.js'
+import { withRelevanceFallback } from '../lib/analysis/relevanceFallback.js'
+import { GeminiSemaphore } from '../lib/thesis/geminiLimiter.js'
 
 const base = {
   userInput: 'Dog food in China', rawQuery: 'dog food', subSector: 'dog food', sector: 'Retail & Consumer', geography: 'China',
   consensusState: 'INSUFFICIENT DATA', signalTier: 'insufficient', count30d: 0, count90d: 0, count365d: 0, mediaCount90d: 0,
   synthesisItems: [], backgroundSources: [], analysisCounts: { core30d: 0, core90d: 0, core12m: 0 },
   analysisRules: { MIN_CORE_DEALS_FOR_DIRECTIONAL: 2 },
+  marketContext: null, sectorPrimer: [],
 }
 
 test('writer prompt keeps the exact niche central and requires a five-part briefing at zero deals', () => {
@@ -16,6 +19,9 @@ test('writer prompt keeps the exact niche central and requires a five-part brief
   assert.match(prompt, /Dog food in China/)
   assert.match(prompt, /too small to establish a trend/)
   assert.match(prompt, /must not replace or broaden the user's subject/)
+  assert.match(prompt, /\(est\.\)/)
+  assert.doesNotMatch(prompt, /use only supplied sources/i)
+  for (const section of ['Market snapshot', 'Who is active', 'Valuation and economics', 'What the deal tape says', 'So what']) assert.match(prompt, new RegExp(`\\*\\*${section.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\.\\*\\*`))
 })
 
 test('label parser converts five paragraphs and preserves an unparseable draft', () => {
@@ -27,9 +33,51 @@ test('label parser converts five paragraphs and preserves an unparseable draft',
   assert.equal(parseSynthesisBriefing('Raw writer response').text, 'Raw writer response')
 })
 
-test('deterministic fallback always contains five sections, exact count windows and unavailable note', () => {
-  const text = buildFallbackBriefing(base)
-  for (const label of BRIEFING_LABELS) assert.ok(text.includes(`**${label}.**`))
-  assert.match(text, /0 deals in the last 90 days and 0 in the last 12 months/)
-  assert.match(text, /Generated without AI synthesis \(provider unavailable\)/)
+test('five-section parser keeps a So what Basis sentence and strips only the final basis line', () => {
+  const draft = `${BRIEFING_LABELS.map(label => `**${label}.** Informative prose.`).join('\n\n')}\nBasis: Investigate local margins and distribution.\n\nBasis: zero tracked deals.`
+  const parsed = parseSynthesisBriefing(draft)
+  assert.equal(parsed.parsed, true)
+  assert.match(parsed.text, /## So what\nInformative prose\.\nBasis: Investigate local margins and distribution\./)
+  assert.match(parsed.text, /Basis: zero tracked deals\./)
+})
+
+test('provider failure fallback contains only retry message and real sourced figures', () => {
+  const text = buildUnavailableBriefing(base)
+  assert.equal(text, 'Briefing unavailable, please retry.')
+  assert.doesNotMatch(text, /organizations that provide products and services/i)
+  const withFigure = buildUnavailableBriefing({ ...base, backgroundSources: [{ title: 'Market report', content: 'Annual revenue reached USD 40 million.', source: 'Research Co', url: 'https://example.com/report', date: '2025-01-01' }] })
+  assert.match(withFigure, /Briefing unavailable, please retry\./)
+  assert.match(withFigure, /USD 40 million\. \[S1\]/)
+})
+
+test('429 relevance retries once and then uses the heuristic result without dropping matching deals', async () => {
+  let modelCalls = 0
+  const heuristic = new Map([
+    ['dogfood', { is_sector_match: true, is_geography_match: true }],
+    ['other', { is_sector_match: false, is_geography_match: true }],
+  ])
+  const waitDurations = []
+  let degraded = false
+  const result = await withRelevanceFallback(async () => {
+    modelCalls++
+    throw Object.assign(new Error('quota limit'), { status: 429 })
+  }, () => { degraded = true; return heuristic }, async ms => waitDurations.push(ms))
+  assert.equal(modelCalls, 2)
+  assert.deepEqual(waitDurations, [1_000])
+  assert.equal(degraded, true)
+  assert.equal([...result.values()].filter(item => item.is_sector_match && item.is_geography_match).length, 1)
+  assert.equal([...heuristic.values()].filter(item => item.is_sector_match && item.is_geography_match).length, 1)
+})
+
+test('Gemini semaphore never runs more than three calls at once', async () => {
+  const semaphore = new GeminiSemaphore(3)
+  let active = 0
+  let maximum = 0
+  await Promise.all(Array.from({ length: 9 }, () => semaphore.withSlot(async () => {
+    active++
+    maximum = Math.max(maximum, active)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    active--
+  })))
+  assert.equal(maximum, 3)
 })

@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI } from '@google/generative-ai'
+import { callModel, MODELS } from '@/lib/thesis/config'
 import { getMarketResearch, type MarketResearch } from '../tavilyResearch'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -140,10 +140,7 @@ ${snippetBlock}
 Return only the sentence.`
 
   try {
-    const genai  = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
-    const model  = genai.getGenerativeModel({ model: 'gemini-2.5-flash-lite' })
-    const result = await model.generateContent(prompt)
-    const text   = result.response.text().trim().split('\n')[0]
+    const text = (await callModel(MODELS.translation, prompt, { label: 'synthesis' })).trim().split('\n')[0]
     return text.length > 20 ? text : null
   } catch {
     return null

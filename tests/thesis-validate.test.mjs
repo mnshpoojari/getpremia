@@ -266,16 +266,13 @@ test('critic failure does not stop the pipeline', async () => {
   assert.equal(r.meta.retry_ran, false)
 })
 
-test('writer quota error retries then returns a deterministic five-section briefing', async () => {
+test('writer quota error retries then shows briefing unavailable when both models fail', async () => {
   const { call } = makeCall([new Error('429 Too Many Requests: quota exceeded')])
   const r = await run(call)
   assert.equal(r.meta.quota_error, true)
   assert.equal(r.meta.fallback, true)
   assert.equal(r.meta.fallback_reason, 'writer_retry_empty')
-  assert.match(r.thesis, /^## Market snapshot/)
-  assert.match(r.thesis, /## What the deal tape says/)
-  assert.match(r.thesis, /## Who is active/)
-  assert.match(r.thesis, /Generated without AI synthesis \(provider unavailable\)\./)
+  assert.equal(r.thesis, 'Briefing unavailable, please retry.')
 })
 
 test('an empty section is repaired with deterministic analysis instead of suppressing the thesis', async () => {
@@ -310,15 +307,12 @@ Tracked sources show 8 deals in the last 90 days and 9 deals in the last 12 mont
   assert.ok(r.thesis.length > 100)
 })
 
-test('no evidence still returns a five-section deterministic analysis if the writer is empty', async () => {
+test('no evidence returns the retry message if the writer is empty', async () => {
   const { call, calls } = makeCall([])
   const r = await run(call, { entries: [] })
   assert.equal(calls.length, 1)
   assert.equal(r.meta.fallback_reason, 'writer_empty')
-  assert.match(r.thesis, /^## Market snapshot/)
-  assert.match(r.thesis, /## What the deal tape says/)
-  assert.match(r.thesis, /## Who is active/)
-  assert.match(r.thesis, /Generated without AI synthesis \(provider unavailable\)\./)
+  assert.equal(r.thesis, 'Briefing unavailable, please retry.')
 })
 
 test('retry is skipped when too much time has passed', async () => {

@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Parser from 'rss-parser'
-import { generateContent } from '@/lib/thesis'
+import { generateContent, generateRelevanceContent } from '@/lib/thesis'
 import { MODELS, getAIStatusNote } from '@/lib/thesis/config'
 import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence'
 import { StageTimer, currentTimer, runWithTimer, timed } from '@/lib/thesis/timing'
 import { premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation } from '@/lib/thesis/premiaCheck'
+import { withRelevanceFallback } from '@/lib/analysis/relevanceFallback.js'
 import { getMarketContext } from '@/lib/queries/marketContext'
 import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
@@ -586,8 +587,8 @@ Exact product/topic terms: ${rawQuery}
 Items:
 ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), ...item })), null, 2)}`
 
-  try {
-    const raw = (await timed('relevance', () => generateContent(prompt, MODELS.relevance, 'relevance'))).trim()
+  return withRelevanceFallback(async () => {
+    const raw = (await timed('relevance', () => generateRelevanceContent(prompt, MODELS.relevance))).trim()
     const parsed = JSON.parse(raw.includes('```') ? raw.split('```').find(block => block.trim().startsWith('{') || block.trim().startsWith('[')) ?? raw : raw) as { items?: Array<{ key: string; title: string; is_sector_match?: boolean; is_geography_match?: boolean; target_geography?: string; target_sector?: string; confidence?: number; reason?: string }> }
     const result = new Map<string, ItemRelevanceResult>()
     for (const item of parsed.items ?? []) {
@@ -618,15 +619,16 @@ ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), .
       result.set(key, relevance)
     }
     return result
-  } catch (error) {
+  }, (error: unknown) => {
     console.warn('[relevance] model unavailable', JSON.stringify({ mode, rawQuery, error: error instanceof Error ? error.message : String(error) }))
+    if (currentTimer()) currentTimer()!.flags.relevance_degraded = true
     return new Map(items.map(item => {
       const heuristic = heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery, mode)
-      const result = mode === 'deal' ? { ...heuristic, is_sector_match: false, confidence: 0, producer: 'unavailable' as const, reason: 'LLM relevance assessment failed; deal excluded.' } : { ...heuristic, producer: 'heuristic' as const }
+      const result = { ...heuristic, producer: 'heuristic' as const, reason: `Heuristic relevance fallback after model failure: ${heuristic.reason}` }
       if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(item.title)) console.info('[relevance-diagnostic]', JSON.stringify({ title: item.title, sector_match: result.is_sector_match, geography_match: result.is_geography_match, confidence: result.confidence, reason: result.reason, producer: result.producer, rawQuery }))
       return [item.url || item.title, result]
     }))
-  }
+  })
 }
 
 async function assessRelevanceInChunks(
@@ -709,7 +711,7 @@ async function translateTitles(items: NewsItem[]): Promise<void> {
 Headlines: ${JSON.stringify(titles)}`
 
   try {
-    const raw = (await timed('translate', () => generateContent(prompt, MODELS.translation, 'translation'))).trim()
+    const raw = (await timed('translate', () => generateContent(prompt, MODELS.translation, 'translate'))).trim()
     const cleaned = raw.includes('```') ? raw.split('```')[1].replace(/^json\s*/, '').trim() : raw
     const translated = JSON.parse(cleaned) as string[]
     if (Array.isArray(translated) && translated.length === localItems.length) {
@@ -1499,6 +1501,7 @@ export async function POST(req: NextRequest) {
   try {
     return await runWithTimer(timer, () => handleAnalyse(req))
   } finally {
+    timer.logGeminiSummary()
     console.log('[analyse-timing]', JSON.stringify(timer.summary()))
   }
 }
@@ -1915,6 +1918,7 @@ async function handleAnalyse(req: NextRequest) {
       counts: { core90d: count90d, core180d: core180Count, core12m: core12mCount, widenedSector12m: widenedSectorItems.length, regionalDeals12m: regionalDealCount, regional12m: regionalContextCount, adjacent12m: adjacentTimelineCount, dealSources: dealSourceNames.size, mediaItems90d: mediaCount90d },
       classification: { ...classification, scopeLabel },
       rules: ANALYSIS_RULES,
+      relevanceDegraded: currentTimer()?.flags.relevance_degraded === true,
       context: { ...(sectorContext ?? {}), items: sectorContext?.timeline ?? [], sources: sectorContext?.sources ?? [], primer: sectorContext?.primer ?? [] },
     }
     const analysisValidation = validateAnalysis(analysis)

@@ -38,18 +38,19 @@ Basis: 2 tracked deals in the 12-month window plus supplied sources.`
   assert.doesNotMatch(response.thesis, /emerging trend|momentum|consolidation/i)
 })
 
-test('unknown-sector writer failure produces all five deterministic sections', async () => {
+test('unknown-sector writer failure shows only the retry message when no sourced figures exist', async () => {
   const calls = []
   const params = {
     sector: 'Specialty Materials', geography: 'Kenya', signalTier: 'insufficient', count90d: 0, count365d: 0,
     analysisContext: { classification: { direction: 'Insufficient Data', scope: 'core-90d' }, counts: { core90d: 0, core12m: 0 }, rules: {} },
   }
   const result = await runThesisPipeline({
-    params, entries: [], writerModel: 'stubbed-gemini', criticModel: 'unused',
-    call: async (_model, prompt) => { calls.push(prompt); throw new Error('provider timeout') },
+    params, entries: [], writerModel: 'stubbed-gemini', retryWriterModel: 'stubbed-fast', criticModel: 'unused',
+    call: async (model, prompt, options) => { calls.push({ model, prompt, options }); throw new Error('provider timeout') },
     isQuota: () => false, criticEnabled: false,
   })
   assert.equal(calls.length, 2) // writer and one fast-model retry
-  for (const heading of ['Market snapshot', 'Who is active', 'Valuation and economics', 'What the deal tape says', 'So what']) assert.match(result.thesis, new RegExp(`## ${heading}`))
-  assert.match(result.thesis, /Generated without AI synthesis \(provider unavailable\)/)
+  assert.deepEqual(calls.map(call => call.model), ['stubbed-gemini', 'stubbed-fast'])
+  assert.ok(calls.every(call => call.options.googleSearch === true))
+  assert.equal(result.thesis, 'Briefing unavailable, please retry.')
 })

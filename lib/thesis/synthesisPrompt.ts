@@ -134,12 +134,28 @@ export function buildFallbackBriefing(p: SynthesisPromptInput): string {
   const sourced = p.backgroundSources.slice(0, 3).map(source => `${source.content || source.title}${cite(source.url)}`).filter(Boolean)
   const tape = `${p.count90d} deals in the last 90 days and ${p.count365d} in the last 12 months were tracked for this query. The 90-day directional threshold is ${p.analysisRules?.MIN_CORE_DEALS_FOR_DIRECTIONAL ?? 2} deals.${p.count90d < THIN_DEAL_SAMPLE ? ' The sample is too small to establish a trend.' : ''}`
   return [
-    `**Market snapshot.** ${[...primer, ...sourced, benchmark].filter(Boolean).join(' ').slice(0, 900) || `The subject is ${p.userInput}, a market defined by the products and services businesses provide to customers in ${p.geography}.`}`,
+    `**Market snapshot.** ${[...primer, ...sourced, benchmark].filter(Boolean).join(' ').slice(0, 900) || 'No reliable sector-specific overview is available in the supplied evidence.'}`,
     `**Who is active.** ${sourced.length ? `Supplied research describes these market participants and structures: ${sourced.join(' ').slice(0, 700)}` : `The supplied evidence does not identify local participants in ${p.userInput}; participant names and market shares need confirmation from company filings, local trade sources, and disclosed transactions.`}`,
     `**Valuation and economics.** ${benchmark || 'No sourced local valuation benchmark was supplied. Compare disclosed transactions and public peers with similar revenue models, growth, margins, and market exposure before using a multiple.'}`,
     `**What the deal tape says.** ${tape}`,
     `**So what.** Treat this briefing as a starting hypothesis. Verify local operators, disclosed transactions, and comparable-company economics before drawing a market-wide conclusion.`,
-    `Generated without AI synthesis (provider unavailable).`,
-    `Basis: ${p.count365d} tracked deals in the 12-month window plus supplied sources; no AI synthesis was available.`,
+    `Basis: ${p.count365d} tracked deals in the 12-month window plus supplied sources.`,
   ].join('\n\n')
+}
+
+export function buildUnavailableBriefing(p: SynthesisPromptInput): string {
+  const market = p.marketContext
+  const sourceNumber = new Map(p.backgroundSources.slice(0, 24).map((source, index) => [source.url, index + 1]))
+  const benchmark = [
+    market?.market_size?.value != null ? `Sourced market size: ${field(market.market_size, sourceNumber)}.` : '',
+    market?.cagr?.value != null ? `Sourced CAGR: ${field(market.cagr, sourceNumber)}.` : '',
+    market?.ev_revenue?.value != null ? `Sourced EV/Revenue: ${field(market.ev_revenue, sourceNumber)}.` : '',
+    market?.ev_ebitda?.value != null ? `Sourced EV/EBITDA: ${field(market.ev_ebitda, sourceNumber)}.` : '',
+  ].filter(Boolean)
+  const sourcedFigures = p.backgroundSources.slice(0, 24).flatMap((source, index) => {
+    const content = String(source.content || source.title || '').replace(/\s+/g, ' ').trim()
+    const figures = content.split(/(?<=[.!?])\s+/).filter(sentence => /\d/.test(sentence))
+    return figures.slice(0, 4).map(sentence => `${sentence} [S${index + 1}]`)
+  })
+  return ['Briefing unavailable, please retry.', ...benchmark, ...sourcedFigures].join('\n\n')
 }

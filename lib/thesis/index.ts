@@ -19,6 +19,12 @@ export async function generateContent(prompt: string, model: string = MODELS.pre
   return text
 }
 
+// Relevance owns a single explicit one-second retry in the analyse route; skip
+// the general retry policy and request circuit breaker for each individual attempt.
+export async function generateRelevanceContent(prompt: string, model: string = MODELS.relevance): Promise<string> {
+  return callModel(model, prompt, { label: 'relevance', timeoutMs: ANALYSE_CALL_TIMEOUT_MS, bypassCircuitBreaker: true })
+}
+
 export type ThesisParams = {
   userInput: string
   sector: string

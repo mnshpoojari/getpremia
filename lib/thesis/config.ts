@@ -2,23 +2,11 @@ import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai
 import { currentTimer } from './timing'
 import { retryAIRequest } from './aiRetry.js'
 import { GeminiTimeoutError, withModelTimeout } from './timeout.js'
+import { MODELS } from './models.js'
 
 // Every Gemini model name used by the thesis flow and the analyse route lives here.
 // Change a name (or set the env var) to switch models; no other file needs to change.
-const LITE = process.env.THESIS_LITE_MODEL || 'gemini-2.5-flash-lite'
-const FULL = 'gemini-2.5-flash'
-
-export const MODELS = {
-  writer: process.env.THESIS_WRITER_MODEL || FULL,
-  writerRetry: process.env.THESIS_WRITER_RETRY_MODEL || LITE,
-  critic: process.env.THESIS_CRITIC_MODEL || LITE,
-  extraction: process.env.THESIS_EXTRACTION_MODEL || LITE,
-  parse: LITE,
-  maturity: LITE,
-  relevance: process.env.THESIS_RELEVANCE_MODEL || LITE,
-  translation: LITE,
-  premiaRead: LITE,
-} as const
+export { MODELS }
 
 // The critic and the one retry are off by default; set THESIS_CRITIC_ENABLED=true to bring them back.
 export function criticEnabled(): boolean {
@@ -69,8 +57,8 @@ export function getAIStatusNote(): string | null {
 
 export { GeminiTimeoutError }
 
-// Seven sections of plain prose come to roughly 1,500–2,500 tokens; this leaves headroom without allowing runaway output.
-export const WRITER_MAX_OUTPUT_TOKENS = 1_000
+// Five short sections need enough output room to keep the final So what paragraph intact.
+export const WRITER_MAX_OUTPUT_TOKENS = 2_400
 
 let client: GoogleGenerativeAI | null = null
 function getClient(): GoogleGenerativeAI {
@@ -91,6 +79,8 @@ export type CallModelOptions = {
   // Filled in with the token counts the API reports, so callers can confirm thinking is off.
   usage?: { thinkingTokens?: number; outputTokens?: number }
   label?: string
+  bypassCircuitBreaker?: boolean
+  googleSearch?: boolean
 }
 
 type UsageMetadata = { thoughtsTokenCount?: number; candidatesTokenCount?: number }
@@ -103,28 +93,53 @@ export async function callModel(model: string, prompt: string, opts: CallModelOp
     throw new AIProviderUnavailableError('disabled')
   }
   const priorFailure = currentTimer()?.flags.ai_provider_unavailable
-  if (priorFailure) throw new AIProviderUnavailableError(priorFailure as AIUnavailableReason)
+  if (priorFailure && !opts.bypassCircuitBreaker) throw new AIProviderUnavailableError(priorFailure as AIUnavailableReason)
   const generationConfig = {
     ...(opts.json ? { responseMimeType: 'application/json' } : {}),
     ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
     ...(opts.maxOutputTokens ? { maxOutputTokens: opts.maxOutputTokens } : {}),
     thinkingConfig: { thinkingBudget: 0 },
   } as GenerationConfig
-  const generativeModel = getClient().getGenerativeModel({ model, generationConfig })
-  const call = generativeModel.generateContent(prompt).then(result => {
-    const usage = result.response.usageMetadata as UsageMetadata | undefined
-    const thinking = usage?.thoughtsTokenCount ?? 0
-    if (opts.usage) {
-      opts.usage.thinkingTokens = thinking
-      opts.usage.outputTokens = usage?.candidatesTokenCount
-    }
-    currentTimer()?.noteThinking(opts.label ?? model, thinking)
-    return result.response.text()
-  }).catch(err => {
-    if (isQuotaError(err)) currentTimer()?.noteQuota(model)
-    throw err
+  const generativeModel = getClient().getGenerativeModel({
+    model,
+    generationConfig,
+    ...(opts.googleSearch ? { tools: [{ googleSearchRetrieval: {} }] } : {}),
   })
-  return withModelTimeout(call, opts.timeoutMs ?? ANALYSE_CALL_TIMEOUT_MS, opts.label ?? model)
+  const timer = currentTimer()
+  const label = opts.label ?? ''
+  const purpose = ['parse', 'maturity', 'relevance', 'translate', 'premia_read'].includes(label)
+    ? label
+    : label === 'translation' ? 'translate' : 'synthesis'
+  const started = Date.now()
+  const execute = async () => {
+    try {
+      const result = await generativeModel.generateContent(prompt)
+      const usage = result.response.usageMetadata as UsageMetadata | undefined
+      const thinking = usage?.thoughtsTokenCount ?? 0
+      if (opts.usage) {
+        opts.usage.thinkingTokens = thinking
+        opts.usage.outputTokens = usage?.candidatesTokenCount
+      }
+      currentTimer()?.noteThinking(opts.label ?? model, thinking)
+      timer?.recordGeminiCall(purpose, 200, Date.now() - started)
+      return result.response.text()
+    } catch (err) {
+      const error = err as { status?: number; statusCode?: number; message?: string }
+      const message = String(error?.message ?? err)
+      const explicitStatus = Number(error?.status ?? error?.statusCode)
+      const parsedStatus = Number.isFinite(explicitStatus)
+        ? explicitStatus
+        : /\b429\b|quota|rate.?limit|resource.?exhausted/i.test(message)
+          ? 429
+          : Number(/\b5\d\d\b/.exec(message)?.[0])
+      const status = Number.isFinite(parsedStatus) ? parsedStatus : 'error'
+      if (isQuotaError(err)) currentTimer()?.noteQuota(model)
+      timer?.recordGeminiCall(purpose, status, Date.now() - started)
+      throw err
+    }
+  }
+  const call = () => timer ? timer.withGeminiSlot(execute) : execute()
+  return withModelTimeout(call(), opts.timeoutMs ?? ANALYSE_CALL_TIMEOUT_MS, opts.label ?? model)
 }
 
 function retryable(err: unknown): boolean {

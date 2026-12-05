@@ -31,8 +31,9 @@ const run = (call, over = {}) => runThesisPipeline({ params, entries, writerMode
 
 test('writer call receives a timeout no larger than the remaining deadline', async () => {
   let seen
-  await run(async (_model, _prompt, opts) => { seen = opts.timeoutMs; return draft }, { deadlineMs: 9000, now: () => 1000, startedAt: 0 })
-  assert.equal(seen, 8000)
+  await run(async (_model, _prompt, opts) => { seen = opts; return draft }, { deadlineMs: 9000, now: () => 1000, startedAt: 0 })
+  assert.equal(seen.timeoutMs, 8000)
+  assert.equal(seen.maxOutputTokens, 2400)
 })
 
 test('thin-data prompt reflects Analysis classification and requires five sections', () => {
