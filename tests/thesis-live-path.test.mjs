@@ -3,13 +3,17 @@ import assert from 'node:assert/strict'
 import { runThesisPipeline } from '../lib/thesis/orchestrate.js'
 
 test('stubbed Gemini writer runs the complete thesis validator and renders benchmark, thin counts, and recency repair', async () => {
-  const stubbedGeminiResponse = `## The sector
+  const stubbedGeminiResponse = `**Market snapshot.** The market size is USD 18 billion in India in 2026 [E2]. Transactions can include acquisitions, minority investments, and strategic partnerships. Earlier procurement was described in 2025 [E1].
 
-The market size is USD 18 billion in India in 2026 [E2]. Transactions can include acquisitions, minority investments, and strategic partnerships. Prior reports described procurement arrangements across this sector [E1].
+**Who is active.** Public institutions and private contractors participate in procurement and specialist supply.
 
-## What the data says
+**Valuation and economics.** Contract visibility, technical differentiation, and production capacity influence economics.
 
-Tracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months for Defence & Aerospace in India (classification scope: core-12m). The sample is too small to establish a trend.`
+**What the deal tape says.** Tracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months. The 90-day directional threshold is 2 deals. The sample is too small to establish a trend.
+
+**So what.** Verify contract pipelines, production capacity, and disclosed comparable transactions before drawing a market-wide conclusion.
+
+Basis: 2 tracked deals in the 12-month window plus supplied sources.`
   const entries = [
     { id: 'E1', type: 'research_structure', text: 'Procurement overview: Reports describe common procurement arrangements.', source: 'Sector Journal', url: 'https://example.org/procurement', date: '2025-06-01' },
     { id: 'E2', type: 'benchmark', text: 'Market size: USD 18bn in 2026 (scope: India).', source: 'Market Ledger', url: 'https://example.org/market', date: '2026-01-15' },
@@ -28,28 +32,24 @@ Tracked sources show 1 deal in the last 90 days and 2 deals in the last 12 month
   })
   assert.equal(response.meta.fallback, false)
   assert.match(response.thesis, /market size is USD 18 billion in India in 2026 \[1\]/i)
-  assert.match(response.thesis, /Earlier context \(2025\): Prior reports described procurement arrangements across this sector \[2\]/)
+  assert.match(response.thesis, /Earlier context \(2025\): Earlier procurement was described in 2025 \[2\]/)
   assert.match(response.thesis, /Transactions can include acquisitions, minority investments, and strategic partnerships\./)
   assert.match(response.thesis, /1 deal in the last 90 days and 2 deals in the last 12 months/)
   assert.doesNotMatch(response.thesis, /emerging trend|momentum|consolidation/i)
 })
 
-test('unknown-sector fallback requests a small Gemini overview and rejects unsafe prose', async () => {
+test('unknown-sector writer failure produces all five deterministic sections', async () => {
   const calls = []
-  const responses = [
-    '## The sector\n\n## What the data says',
-    'This sector supplies specialist materials to industrial customers. Transactions can involve producers, distributors, and technical service providers.',
-  ]
   const params = {
     sector: 'Specialty Materials', geography: 'Kenya', signalTier: 'insufficient', count90d: 0, count365d: 0,
     analysisContext: { classification: { direction: 'Insufficient Data', scope: 'core-90d' }, counts: { core90d: 0, core12m: 0 }, rules: {} },
   }
   const result = await runThesisPipeline({
     params, entries: [], writerModel: 'stubbed-gemini', criticModel: 'unused',
-    call: async (_model, prompt) => { calls.push(prompt); return responses.shift() },
+    call: async (_model, prompt) => { calls.push(prompt); throw new Error('provider timeout') },
     isQuota: () => false, criticEnabled: false,
   })
-  assert.equal(calls.length, 2)
-  assert.match(calls[1], /Do not include any numbers, dates, named companies, named organizations, or proper nouns/)
-  assert.match(result.thesis, /This sector supplies specialist materials/)
+  assert.equal(calls.length, 2) // writer and one fast-model retry
+  for (const heading of ['Market snapshot', 'Who is active', 'Valuation and economics', 'What the deal tape says', 'So what']) assert.match(result.thesis, new RegExp(`## ${heading}`))
+  assert.match(result.thesis, /Generated without AI synthesis \(provider unavailable\)/)
 })

@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   analyseThesis,
-  buildFactsOnly,
   citationsToSources,
   citedIds,
   countSectionsWithContent,
@@ -20,13 +19,25 @@ const entries = [
   { id: 'E3', type: 'research_regulation', text: 'The regulator requires a licence', source: 'Gov', url: null, date: null },
 ]
 
-const goodDraft = `## The sector
+const goodDraft = `## Market snapshot
 
 The regulator requires a licence before any change of control [E3]. Financial services providers meet local customer and business needs.
 
-## What the data says
+## Who is active
 
-Tracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months for Financial Services in United Kingdom (classification scope: core-12m). There are too few tracked deals to establish a trend; more independently sourced deals would change the assessment.`
+Local institutions serve consumers and businesses through digital channels.
+
+## Valuation and economics
+
+Revenue depends on customer adoption, pricing, and service costs.
+
+## What the deal tape says
+
+Tracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months for Financial Services in United Kingdom (classification scope: core-12m). The 90-day directional threshold is 2 deals. There are too few tracked deals to establish a trend.
+
+## So what
+
+Verify local operators and comparable-company economics before drawing a market-wide conclusion.`
 
 const params = {
   userInput: 'Payments in the UK',
@@ -162,12 +173,12 @@ test('labels survive when a later sentence in the line is removed', () => {
 
 test('missingHeadings lists absent sections', () => {
   assert.deepEqual(missingHeadings(goodDraft), [])
-  assert.deepEqual(missingHeadings('## The sector\n\nText here now.'), ['What the data says'])
+  assert.deepEqual(missingHeadings('## The sector\n\nText here now.'), ['Who is active', 'Valuation and economics', 'What the deal tape says', 'So what'])
 })
 
 test('countSectionsWithContent ignores empty sections and guard boilerplate', () => {
-  assert.equal(countSectionsWithContent(goodDraft).count, 2)
-  const hollow = '## The sector\n\n## What the data says\n\nOne real honest sentence here.'
+  assert.equal(countSectionsWithContent(goodDraft).count, 5)
+  const hollow = '## Market snapshot\n\n## Who is active\n\n## Valuation and economics\n\n## What the deal tape says\n\nOne real honest sentence here.\n\n## So what'
   assert.equal(countSectionsWithContent(hollow).count, 1)
 })
 
@@ -176,15 +187,6 @@ test('citationsToSources numbers ids by first use and strips raw ids', () => {
   assert.equal(text, 'First [1]. Second [2][1]. Gone.')
   assert.deepEqual(sources.map(s => [s.n, s.id]), [[1, 'E3'], [2, 'E1']])
   assert.ok(!/\[E\d+\]/.test(text))
-})
-
-test('buildFactsOnly reports counts, headlines and the honest line', () => {
-  const f = buildFactsOnly({ count30d: 0, count90d: 1, count365d: 2, mediaCount90d: 3, sourceCount: 2, items: params.synthesisItems })
-  assert.ok(f.text.startsWith('## What our sources show'))
-  assert.ok(f.text.includes('A full written read could not be produced for this thesis.'))
-  assert.ok(f.text.includes('Alder Pay sold [1]'))
-  assert.equal(f.sources[0].url, 'https://example.com/2')
-  assert.ok(buildFactsOnly({ count30d: 0, count90d: 0, mediaCount90d: 0, sourceCount: 0, quota: true }).text.includes('at capacity'))
 })
 
 test('parseCriticJson tolerates fences and bad output', () => {
@@ -264,14 +266,15 @@ test('critic failure does not stop the pipeline', async () => {
   assert.equal(r.meta.retry_ran, false)
 })
 
-test('writer quota error returns deterministic two-section analysis and flags quota', async () => {
+test('writer quota error retries then returns a deterministic five-section briefing', async () => {
   const { call } = makeCall([new Error('429 Too Many Requests: quota exceeded')])
   const r = await run(call)
   assert.equal(r.meta.quota_error, true)
   assert.equal(r.meta.fallback, true)
-  assert.equal(r.meta.fallback_reason, 'writer_failed')
-  assert.match(r.thesis, /^## The sector/)
-  assert.match(r.thesis, /## What the data says/)
+  assert.equal(r.meta.fallback_reason, 'writer_retry_empty')
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /## What the deal tape says/)
+  assert.match(r.thesis, /## Who is active/)
   assert.match(r.thesis, /Generated without AI synthesis \(provider unavailable\)\./)
 })
 
@@ -280,13 +283,14 @@ test('an empty section is repaired with deterministic analysis instead of suppre
   const { call } = makeCall([hollow, '{"issues":[]}', hollow])
   const r = await run(call)
   assert.equal(r.meta.fallback, true)
-  assert.equal(r.meta.fallback_reason, 'empty_section_repaired')
-  assert.ok(r.thesis.startsWith('## The sector'))
-  assert.match(r.thesis, /## What the data says/)
+  assert.equal(r.meta.fallback_reason, 'validator_repaired')
+  assert.ok(r.thesis.startsWith('## Market snapshot'))
+  assert.match(r.thesis, /## What the deal tape says/)
+  assert.match(r.thesis, /## Who is active/)
   assert.ok(r.thesis.length > 100)
 })
 
-test('when every writer sentence fails validation, both sections receive deterministic fallback text', async () => {
+test('when every writer sentence fails validation, every section receives deterministic fallback text', async () => {
   const invalid = `## The sector
 
 An unsupported company acted [E9].
@@ -298,18 +302,22 @@ Tracked sources show 8 deals in the last 90 days and 9 deals in the last 12 mont
   const r = await run(call)
   assert.equal(r.meta.retry_ran, true)
   assert.ok(['validator_repaired', 'empty_section_repaired'].includes(r.meta.fallback_reason))
-  assert.match(r.thesis, /^## The sector\n\n\*\*Financial Services · United Kingdom\*\*\n\nThis sector includes organizations/)
-  assert.match(r.thesis, /## What the data says\n\nTracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months/)
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /## What the deal tape says\n\n1 deals in the last 90 days and 2 in the last 12 months/)
+  assert.match(r.thesis, /## Who is active/)
+  assert.match(r.thesis, /## Valuation and economics/)
+  assert.match(r.thesis, /## So what/)
   assert.ok(r.thesis.length > 100)
 })
 
-test('no evidence still writes and returns a two-section deterministic analysis if the writer is empty', async () => {
+test('no evidence still returns a five-section deterministic analysis if the writer is empty', async () => {
   const { call, calls } = makeCall([])
   const r = await run(call, { entries: [] })
   assert.equal(calls.length, 1)
   assert.equal(r.meta.fallback_reason, 'writer_empty')
-  assert.match(r.thesis, /^## The sector/)
-  assert.match(r.thesis, /## What the data says/)
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /## What the deal tape says/)
+  assert.match(r.thesis, /## Who is active/)
   assert.match(r.thesis, /Generated without AI synthesis \(provider unavailable\)\./)
 })
 

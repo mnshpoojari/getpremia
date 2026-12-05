@@ -5,6 +5,8 @@ import { applySignalSectionGuard } from './guard'
 import { runThesisPipeline } from './orchestrate'
 import { buildSectorOverviewPrompt, getSectorOverview, validateGeneratedSectorOverview } from './sectorOverview.js'
 import { currentTimer } from './timing'
+import { buildFallbackBriefing, buildSynthesisPrompt } from './synthesisPrompt'
+import { validateNarrativeCounts } from '../analysis/core.js'
 
 export { applySignalSectionGuard }
 
@@ -22,6 +24,9 @@ export type ThesisParams = {
   sector: string
   geography: string
   searchTopic?: string
+  rawQuery?: string
+  subSector?: string
+  sectorPrimer?: unknown[]
   consensusState: string
   count30d: number
   count90d: number
@@ -113,6 +118,58 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
   if (opts.proceed && !(await opts.proceed)) throw new ThesisSkipped()
   const useCritic = opts.critic ?? criticEnabled()
 
+  const dealEntries = entries.filter(entry => entry.type === 'deal_fact' || entry.type === 'headline_only')
+  const sourceEntries = entries.filter(entry => entry.type !== 'deal_fact' && entry.type !== 'headline_only')
+  const promptDeals = dealEntries.slice(0, 8).map(entry => {
+    const source = params.synthesisItems.find(item => item.url === entry.url || entry.text.includes(item.title ?? '\u0000'))
+    return {
+      title: source?.title ?? entry.text,
+      url: entry.url ?? undefined,
+      published_date: entry.date ?? source?.published_date,
+      source: entry.source ?? source?.source,
+    }
+  })
+  const citedSourceEntries = sourceEntries.filter(entry => entry.url && entry.source && entry.date).slice(0, 24)
+  const promptSources = citedSourceEntries.map(entry => ({
+    title: entry.text.slice(0, 300),
+    content: entry.text,
+    source: entry.source!,
+    url: entry.url!,
+    date: entry.date!,
+  }))
+  const citationAliases: Record<string, string> = {}
+  dealEntries.forEach((entry, index) => { citationAliases[`D${index + 1}`] = entry.id })
+  citedSourceEntries.forEach((entry, index) => { citationAliases[`S${index + 1}`] = entry.id })
+  const analysisCounts = params.analysisContext?.counts ?? { core30d: params.count30d, core90d: params.count90d, core12m: params.count365d }
+  const analysisRules = params.analysisContext?.rules ?? {}
+  const synthesisInput = {
+    userInput: params.userInput,
+    sector: params.sector,
+    geography: params.geography,
+    rawQuery: params.rawQuery ?? params.searchTopic,
+    subSector: params.subSector,
+    consensusState: params.consensusState,
+    analysisClassification: params.analysisContext?.classification.direction,
+    count30d: analysisCounts.core30d ?? params.count30d,
+    count90d: analysisCounts.core90d ?? params.count90d,
+    count365d: analysisCounts.core12m ?? params.count365d,
+    mediaCount90d: params.mediaCount90d,
+    signalTier: params.signalTier,
+    synthesisItems: promptDeals,
+    backgroundSources: promptSources,
+    sectorPrimer: params.sectorPrimer,
+    sectorOverview: params.sectorOverview,
+    marketContext: params.marketContext,
+    analysisCounts,
+    analysisRules,
+  }
+  const writerPrompt = buildSynthesisPrompt(synthesisInput)
+  const deterministicBriefing = () => buildFallbackBriefing(synthesisInput)
+  const validateDealTape = (text: string) => {
+    const match = text.match(/^##\s+What the deal tape says\s*\n([\s\S]*?)(?=^##\s+|^Basis:|$)/im)
+    return validateNarrativeCounts(match?.[1] ?? '', analysisCounts, analysisRules, [params.userInput, params.sector, params.geography, params.analysisContext?.classification.scope ?? ''])
+  }
+
   if (!getSectorOverview(params.sector)) {
     params.sectorOverviewAttempted = true
     const remaining = opts.deadlineAt ? opts.deadlineAt - Date.now() - 1_500 : 4_000
@@ -134,12 +191,17 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
     params,
     entries,
     writerModel: MODELS.writer,
+    retryWriterModel: MODELS.writerRetry,
     criticModel: MODELS.critic,
     call: callModel,
     isQuota: isQuotaError,
     startedAt,
     criticEnabled: useCritic,
     deadlineMs: useCritic ? 56_000 : (opts.deadlineAt ? opts.deadlineAt - startedAt : THESIS_DEADLINE_MS),
+    writerPrompt,
+    citationAliases,
+    validateDealTape,
+    deterministicBriefing,
   }) as ThesisResult
 
   const timer = currentTimer()

@@ -114,6 +114,9 @@ export async function POST(req: NextRequest) {
   const userInput = str(body.userInput, 500)?.trim()
   const sector = str(body.sector, 200)
   const searchTopic = str(body.searchTopic, 300)?.trim() || undefined
+  const rawQuery = str(body.rawQuery, 300)?.trim() || searchTopic
+  const subSector = str(body.subSector, 200)?.trim() || undefined
+  const sectorPrimer = Array.isArray(body.sectorPrimer) ? body.sectorPrimer.slice(0, 12) : []
   const geography = str(body.geography, 200)
   const consensusState = str(body.consensusState, 100)
   const signalTier = str(body.signalTier, 50)
@@ -188,6 +191,9 @@ export async function POST(req: NextRequest) {
       userInput,
       sector,
       searchTopic,
+      rawQuery,
+      subSector,
+      sectorPrimer,
       geography,
       consensusState,
       count30d,

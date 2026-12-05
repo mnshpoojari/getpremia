@@ -4,7 +4,7 @@ import { generateContent } from '@/lib/thesis'
 import { MODELS, getAIStatusNote } from '@/lib/thesis/config'
 import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence'
 import { StageTimer, currentTimer, runWithTimer, timed } from '@/lib/thesis/timing'
-import { gapDirectionLabel, premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation, tierWording } from '@/lib/thesis/premiaCheck'
+import { premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation } from '@/lib/thesis/premiaCheck'
 import { getMarketContext } from '@/lib/queries/marketContext'
 import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
@@ -13,6 +13,11 @@ import { ANALYSIS_RULES, buildThinDataPremiaRead, citedBackgroundSources, classi
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
+
+const ROUTE_BUDGET_MS = 54_000
+function makeBudget(startedAt: number) {
+  return (capMs: number, reserveMs = 0) => Math.max(1_500, Math.min(capMs, ROUTE_BUDGET_MS - (Date.now() - startedAt) - reserveMs))
+}
 
 const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -337,6 +342,8 @@ async function getStoredSignalData(sector: string, geography: string, rawQuery: 
         row.source ?? '',
       )
     )
+    const diagnosticStoredRows = dealCandidates.filter(row => /dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(row.title))
+    if (diagnosticStoredRows.length) console.info('[relevance-diagnostic-source]', JSON.stringify(diagnosticStoredRows.map(row => ({ source_path: 'stored', title: row.title, tagged_sector: row.sector, tagged_geography: row.geography, source: row.source }))))
     if (dealCandidates.length > ANALYSIS_RULES.MAX_STORED_RELEVANCE_ITEMS) {
       console.warn('[analysis] stored deal relevance capped', JSON.stringify({ candidates: dealCandidates.length, assessed: ANALYSIS_RULES.MAX_STORED_RELEVANCE_ITEMS }))
     }
@@ -494,6 +501,7 @@ type ItemRelevanceResult = {
   reason: string
   target_geography?: string
   target_sector?: string
+  producer?: 'llm' | 'heuristic' | 'unavailable'
 }
 
 function heuristicItemRelevance(
@@ -570,10 +578,10 @@ Rules:
 - One-line reason must be brief and specific.
 - Keep the output valid JSON only.
 
-Thesis: ${thesis}
-Sector: ${sector}
+User's exact subject: ${thesis}
+Coarse sector bucket (context only; never broaden the subject): ${sector}
 Geography: ${geography}
-Raw query: ${rawQuery}
+Exact product/topic terms: ${rawQuery}
 
 Items:
 ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), ...item })), null, 2)}`
@@ -594,13 +602,30 @@ ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), .
         reason: item.reason ?? 'No structured reason returned.',
         target_geography: item.target_geography,
         target_sector: item.target_sector,
+        producer: 'llm' as const,
       }
+      if (mode === 'deal') {
+        const topicTerms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(term => term.length > 2 && !GEO_STOP_TERMS.has(term))
+        const targetText = inferDealTargetText(item.title ?? '') ?? item.title ?? ''
+        const normalizedTarget = targetText.toLowerCase()
+        if (topicTerms.length && !topicTerms.some(term => normalizedTarget.includes(term))) {
+          relevance.is_sector_match = false
+          relevance.confidence = 0
+          relevance.reason = 'The target headline does not mention the requested topic; excluded despite a broad bucket match.'
+        }
+      }
+      if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(item.title ?? '')) console.info('[relevance-diagnostic]', JSON.stringify({ title: item.title, sector_match: relevance.is_sector_match, geography_match: relevance.is_geography_match, confidence: relevance.confidence, reason: relevance.reason, producer: relevance.producer, rawQuery }))
       result.set(key, relevance)
     }
     return result
-  } catch {
-    console.warn('[relevance] model unavailable; applying conservative title-only relevance checks')
-    return new Map(items.map(item => [item.url || item.title, heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery, mode)]))
+  } catch (error) {
+    console.warn('[relevance] model unavailable', JSON.stringify({ mode, rawQuery, error: error instanceof Error ? error.message : String(error) }))
+    return new Map(items.map(item => {
+      const heuristic = heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery, mode)
+      const result = mode === 'deal' ? { ...heuristic, is_sector_match: false, confidence: 0, producer: 'unavailable' as const, reason: 'LLM relevance assessment failed; deal excluded.' } : { ...heuristic, producer: 'heuristic' as const }
+      if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(item.title)) console.info('[relevance-diagnostic]', JSON.stringify({ title: item.title, sector_match: result.is_sector_match, geography_match: result.is_geography_match, confidence: result.confidence, reason: result.reason, producer: result.producer, rawQuery }))
+      return [item.url || item.title, result]
+    }))
   }
 }
 
@@ -1480,6 +1505,8 @@ export async function POST(req: NextRequest) {
 
 async function handleAnalyse(req: NextRequest) {
   try {
+    const startedAt = Date.now()
+    const budget = makeBudget(startedAt)
     const { thesis } = await req.json()
     if (!thesis?.trim()) {
       return NextResponse.json({ error: 'thesis is required' }, { status: 400 })
@@ -1489,11 +1516,17 @@ async function handleAnalyse(req: NextRequest) {
     let sector = 'Other', geography = 'Other', raw_query = thesis
     let parsedQuery = parseAnalysisQuery(thesis)
     try {
-      const parsed = await parseThesis(thesis)
-      parsedQuery = parsed
-      sector = parsed.sector
-      geography = parsed.geography
-      raw_query = parsed.raw_query
+      const parsed = await withTimeout(parseThesis(thesis), budget(5_000))
+      if (parsed) {
+        parsedQuery = parsed
+        sector = parsed.sector
+        geography = parsed.geography
+        raw_query = parsed.raw_query
+      } else {
+        sector = parsedQuery.sector
+        geography = parsedQuery.geography
+        raw_query = parsedQuery.raw_query || thesis.slice(0, 60)
+      }
     } catch {
       // A provider failure must not erase terms already resolved by the local parser.
       sector = parsedQuery.sector
@@ -1521,13 +1554,13 @@ async function handleAnalyse(req: NextRequest) {
     // Steps 1b + role-separated stored signal data + market context in parallel
     // The research prefetch is awaited (own 15 s cap, errors swallowed) so its cache write finishes before the response ends.
     const [maturityResult, storedSignalData, fallbackDealData, fallbackMediaData, marketContext, publicLanes] = await Promise.all([
-      timed('maturity_total', async () => await withTimeout(classifyMaturity(thesis, sector, geography), 8_000) ?? { maturity: 'NASCENT' as Maturity, reason: 'Maturity context timed out; classification uses tracked evidence.' }),
-      timed('stored_data', () => withTimeout(getStoredSignalData(sector, geography, raw_query), 14_000)),
-      timed('deal_fetch', async () => await withTimeout(getDealData(geography, raw_query, undefined, thesis), 18_000) ?? emptyDealData()),
-      timed('media_count', async () => await withTimeout(getMediaMentionCount(raw_query, geography, sector, thesis), 14_000) ?? { score: 0, score30d: 0, uniqueSources: 0, sourceNames: [], headlines: [] }),
-      timed('market_context', () => withTimeout(getMarketContext(sector, benchmarkGeography, raw_query), 14_000)),
-      timed('public_lanes', async () => await withTimeout(getPublicResearchLanes(raw_query, geography), 14_000) ?? { policyItems: [], filingItems: [], startupItems: [] }),
-      timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), 15_000)),
+      timed('maturity_total', async () => await withTimeout(classifyMaturity(thesis, sector, geography), budget(8_000)) ?? { maturity: 'NASCENT' as Maturity, reason: 'Maturity context timed out; classification uses tracked evidence.' }),
+      timed('stored_data', () => withTimeout(getStoredSignalData(sector, geography, raw_query), budget(12_000))),
+      timed('deal_fetch', async () => await withTimeout(getDealData(geography, raw_query, undefined, thesis), budget(14_000)) ?? emptyDealData()),
+      timed('media_count', async () => await withTimeout(getMediaMentionCount(raw_query, geography, sector, thesis), budget(10_000)) ?? { score: 0, score30d: 0, uniqueSources: 0, sourceNames: [], headlines: [] }),
+      timed('market_context', () => withTimeout(getMarketContext(sector, benchmarkGeography, raw_query), budget(12_000))),
+      timed('public_lanes', async () => await withTimeout(getPublicResearchLanes(raw_query, geography), budget(10_000)) ?? { policyItems: [], filingItems: [], startupItems: [] }),
+      timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), budget(12_000))),
     ]).then(r => r.slice(0, 6) as [Awaited<ReturnType<typeof classifyMaturity>>, Awaited<ReturnType<typeof getStoredSignalData>>, Awaited<ReturnType<typeof getDealData>>, Awaited<ReturnType<typeof getMediaMentionCount>>, Awaited<ReturnType<typeof getMarketContext>>, Awaited<ReturnType<typeof getPublicResearchLanes>>])
     const scopedMarketContext = filterMarketContextByScope(marketContext, sector, geography, raw_query)
     // Prefer the richer of the stored and live query-specific deal sets. A
@@ -1545,37 +1578,30 @@ async function handleAnalyse(req: NextRequest) {
     ]
     const initialSourceCount = new Set(initialSourceNames).size
     let expansionTimedOut = false
-    if (dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE || initialSourceCount < SIGNAL_THRESHOLDS.MIN_SOURCES_FOR_STAGE) {
-      // Capped at 8 s: on timeout the first fetch's data is used unchanged.
-      const expandedDealData = await timed('expansion_rerun', () => withTimeout(getDealData(geography, raw_query, { sector }, thesis), 6_000))
-      if (!expandedDealData) {
-        expansionTimedOut = true
-        const t = currentTimer()
-        if (t) t.flags.expansion_timed_out = true
-      } else {
-        expansionDescription = geography === 'Middle East'
-          ? `Expanded sector terms and geography from ${geography} to Dubai, UAE and GCC; checked a 12-month window.`
-          : geography === 'Other'
-            ? 'Expanded sector terms and ran multiple global-query variants; checked a 12-month window.'
-            : `Expanded sector terms for ${geography}; checked a 12-month window.`
-        // Preserve the exact-scope set for stats and classification. The
-        // expanded set is context evidence and is surfaced with its own tier.
-        widenedDealData = expandedDealData
-        expansionDescription = `Widened sector search; ${expandedDealData.count365d} additional-scope deal candidates checked over 12 months. Exact-scope counts remain unchanged.`
-      }
-    }
-    if (dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_DIRECTIONAL) {
-      const parentRegion = parentGeography(geography)
-      if (parentRegion) {
-        regionalDealData = await timed('regional_deal_widening', () => withTimeout(getDealData(parentRegion, raw_query, { sector }, thesis), 6_000)) ?? null
-      }
-    }
     const trackedBeforeStartup = dealData.dealTapeItems.map(item => ({ title: item.title, published_date: item.published_date, url: item.url }))
     const dealLaneCandidates = [
       ...publicLanes.startupItems.map(item => ({ ...item, tag: 'Startup tracker' })),
       ...publicLanes.filingItems.map(item => ({ ...item, tag: 'Filing' })),
     ].filter(item => hasDealTransactionPhrase(item.title) && !dealExclusionReason(item.title, item.source, item.source))
-    const laneRelevance = await withTimeout(assessRelevanceInChunks(dealLaneCandidates.map(item => ({ title: item.title, url: item.url })), thesis, sector, geography, raw_query), 6_000) ?? new Map<string, ItemRelevanceResult>()
+    const needsExpansion = dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE || initialSourceCount < SIGNAL_THRESHOLDS.MIN_SOURCES_FOR_STAGE
+    const parentRegion = dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_DIRECTIONAL ? parentGeography(geography) : null
+    const [expandedDealData, regionalResult, laneRelevanceResult] = await Promise.all([
+      needsExpansion ? timed('expansion_rerun', () => withTimeout(getDealData(geography, raw_query, { sector }, thesis), budget(8_000))) : Promise.resolve(undefined),
+      parentRegion ? timed('regional_deal_widening', () => withTimeout(getDealData(parentRegion, raw_query, { sector }, thesis), budget(8_000))) : Promise.resolve(undefined),
+      dealLaneCandidates.length ? timed('lane_relevance', () => withTimeout(assessRelevanceInChunks(dealLaneCandidates.map(item => ({ title: item.title, url: item.url })), thesis, sector, geography, raw_query), budget(6_000))) : Promise.resolve(undefined),
+    ])
+    if (needsExpansion) {
+      if (!expandedDealData) {
+        expansionTimedOut = true
+        const t = currentTimer()
+        if (t) t.flags.expansion_timed_out = true
+      } else {
+        widenedDealData = expandedDealData
+        expansionDescription = `Widened sector search; ${expandedDealData.count365d} additional-scope deal candidates checked over 12 months. Exact-scope counts remain unchanged.`
+      }
+    }
+    regionalDealData = regionalResult ?? null
+    const laneRelevance = laneRelevanceResult ?? new Map<string, ItemRelevanceResult>()
     const additions = dealLaneCandidates.filter(item => {
       const match = laneRelevance.get(item.url) ?? laneRelevance.get(item.title)
       if (!match) return false
@@ -1603,6 +1629,13 @@ async function handleAnalyse(req: NextRequest) {
       })
     }
     const startupItemsDeduped = publicLanes.startupItems.filter(item => !sameStartupDeal(item, [...trackedBeforeStartup, ...additions]))
+    const trackedForContext = dealData.dealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source }))
+    const sectorContextPromise = timed('sector_context', () => withTimeout(getSectorContext({
+      sector, geography: reportGeography, query: `${thesis} ${raw_query}`, market: scopedMarketContext,
+      trackedDeals: trackedForContext,
+      regionalDeals: (regionalDealData?.dealTapeItems ?? []).filter(item => !dealData.dealTapeItems.some(core => core.url === item.url)).map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
+      policyItems: publicLanes.policyItems, filingItems: publicLanes.filingItems, startupItems: startupItemsDeduped,
+    }), budget(12_000, 4_000)))
     const { chartData, dealTapeItems, evidenceItems, synthesisItems, count30d, count90d, countPrior90d, count365d } = dealData
     const storedParties = new Map((storedSignalData?.dealData.dealTapeItems ?? []).map(item => [item.url, item]))
     const enrichedDealTapeItems = dealTapeItems.map(item => {
@@ -1803,8 +1836,11 @@ async function handleAnalyse(req: NextRequest) {
 
 
     // Prepare thesis evidence alongside the Premia Read so /api/thesis can run for every classification.
+    const dealFactsPromise = timed('deal_facts_prefetch', () => withTimeout(
+      prefetchDealFacts((synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[]).filter((i): i is { title: string; url: string; published_date?: string; source?: string } => Boolean(i.title && i.url)), { limit: 6, budgetMs: 8_000 }), budget(8_500, 4_000),
+    ))
     const [premiaRead] = await Promise.all([
-      timed('premia_read_total', async () => await withTimeout(generatePremiaRead({
+      lowDataMode ? Promise.resolve('') : timed('premia_read_total', async () => await withTimeout(generatePremiaRead({
         userInput: thesis,
         sector,
         searchTopic: raw_query,
@@ -1824,28 +1860,15 @@ async function handleAnalyse(req: NextRequest) {
         signalTier,
         confidencePercent,
         headlines: (synthesisItems as { title?: string }[]).map(i => i.title ?? '').filter((t): t is string => Boolean(t)),
-      }), 9_000) ?? (count90d === 0
+      }), budget(9_000, 3_000)) ?? (count90d === 0
         ? buildThinDataPremiaRead({ query: { sector, geography: reportGeography }, counts: { core90d: count90d, core12m: count12m }, rules: ANALYSIS_RULES, classification: { direction: count12m > 0 ? 'Early signal (limited data)' : 'Insufficient Data' } })
         : buildThinDataPremiaRead({ query: { sector, geography: reportGeography }, counts: { core90d: count90d, core12m: count12m }, rules: ANALYSIS_RULES, classification: { direction: 'Directional' } }))),
-      timed('deal_facts_prefetch', () => withTimeout(
-        prefetchDealFacts((synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[]).filter((i): i is { title: string; url: string; published_date?: string; source?: string } => Boolean(i.title && i.url)), { limit: 6, budgetMs: 8_000 }),
-        8_500,
-      )),
+      dealFactsPromise,
     ])
 
     // Thin pages need useful, explicitly non-deal context. Search is free RSS
     // plus existing public research; failure is isolated from deal classification.
-    const sectorContextResult = await withTimeout(getSectorContext({
-      sector,
-      geography: reportGeography,
-      query: raw_query,
-      market: scopedMarketContext,
-      trackedDeals: enrichedDealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
-      regionalDeals: (regionalDealData?.dealTapeItems ?? []).filter(item => !enrichedDealTapeItems.some(core => core.url === item.url)).map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
-      policyItems: publicLanes.policyItems,
-      filingItems: publicLanes.filingItems,
-      startupItems: startupItemsDeduped,
-    }), 12_000)
+    const sectorContextResult = await sectorContextPromise
     const sectorContext = sectorContextResult ?? fallbackSectorContext({
       sector,
       geography: reportGeography,
@@ -1918,6 +1941,9 @@ async function handleAnalyse(req: NextRequest) {
       userInput: thesis,
       sector,
       searchTopic: raw_query,
+      rawQuery: raw_query,
+      subSector: (parsedQuery as { sub_sector?: string }).sub_sector ?? '',
+      sectorPrimer: sectorContext?.primer ?? [],
       geography: reportGeography,
       consensusState: consensus.state,
       count30d,

@@ -147,8 +147,8 @@ type ThesisSource = { n: number; id: string; type: string; source: string | null
 
 // Turns numbered markers like [2] into small superscript links to the matching source.
 function renderWithCitations(text: string, keyPrefix: string, sources: ThesisSource[]): ReactNode[] {
-  if (sources.length === 0) return [<span key={`${keyPrefix}-t`}>{text}</span>]
-  return text.split(/(\[\d{1,2}\])/g).map((part, i) => {
+  return text.split(/(\[\d{1,2}\]|\(est\.\))/g).map((part, i) => {
+    if (part === '(est.)') return <span key={`${keyPrefix}-est${i}`} title="Approximate background estimate" style={{ color: 'var(--ink-mute)', fontSize: '.9em' }}>(est.)</span>
     const m = part.match(/^\[(\d{1,2})\]$/)
     const src = m ? sources.find(s => s.n === Number(m[1])) : undefined
     if (!src) return <span key={`${keyPrefix}-t${i}`}>{part}</span>
@@ -1675,7 +1675,7 @@ function ResultsContent() {
                   <strong>Coverage notes:</strong> Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
                 </div>}
                 {data && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
-                  Deal direction · {data.classification.direction} · {data.classification.strength} evidence
+                  Deal direction · {data.counts.core30d === 0 && data.classification.direction === 'Accelerating' ? 'No 30-day deal activity' : data.classification.direction} · {data.classification.strength} evidence
                 </p>}
                 {thematicStageRow}
                 <section className="results-card" aria-label="What would change this call" data-state={sectionStates.thresholds} style={{ padding: '14px 16px', marginTop: 10 }}>

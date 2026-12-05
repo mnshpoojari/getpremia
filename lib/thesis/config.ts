@@ -10,13 +10,14 @@ const FULL = 'gemini-2.5-flash'
 
 export const MODELS = {
   writer: process.env.THESIS_WRITER_MODEL || FULL,
-  critic: process.env.THESIS_CRITIC_MODEL || FULL,
+  writerRetry: process.env.THESIS_WRITER_RETRY_MODEL || LITE,
+  critic: process.env.THESIS_CRITIC_MODEL || LITE,
   extraction: process.env.THESIS_EXTRACTION_MODEL || LITE,
   parse: LITE,
   maturity: LITE,
   relevance: process.env.THESIS_RELEVANCE_MODEL || LITE,
   translation: LITE,
-  premiaRead: FULL,
+  premiaRead: LITE,
 } as const
 
 // The critic and the one retry are off by default; set THESIS_CRITIC_ENABLED=true to bring them back.
@@ -24,7 +25,7 @@ export function criticEnabled(): boolean {
   return String(process.env.THESIS_CRITIC_ENABLED ?? '').toLowerCase() === 'true'
 }
 
-export const THESIS_DEADLINE_MS = 9_000
+export const THESIS_DEADLINE_MS = 55_000
 
 // Per-call ceilings for Gemini calls made through generateContent (the analyse route). The thesis writer keeps THESIS_DEADLINE_MS.
 // Keep individual provider attempts short enough that a failed provider cannot
@@ -69,7 +70,7 @@ export function getAIStatusNote(): string | null {
 export { GeminiTimeoutError }
 
 // Seven sections of plain prose come to roughly 1,500–2,500 tokens; this leaves headroom without allowing runaway output.
-export const WRITER_MAX_OUTPUT_TOKENS = 3_500
+export const WRITER_MAX_OUTPUT_TOKENS = 1_000
 
 let client: GoogleGenerativeAI | null = null
 function getClient(): GoogleGenerativeAI {
