@@ -6,11 +6,12 @@ import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence
 import { StageTimer, currentTimer, runWithTimer, timed } from '@/lib/thesis/timing'
 import { premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation } from '@/lib/thesis/premiaCheck'
 import { withRelevanceFallback } from '@/lib/analysis/relevanceFallback.js'
+import { buildHeuristicRelevanceMap, inferDealTargetText, isCoreDealRelevant, type ItemRelevanceResult } from '@/lib/analysis/relevance.js'
 import { getMarketContext } from '@/lib/queries/marketContext'
 import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
 import { SIGNAL_THRESHOLDS, activeMonthsInWindow, calculateMomentum, getSignalTier, hasDocumentedPriorPeak, shouldShowDealTrend, shouldShowSignalGap, toPercentages } from '@/lib/signalLogic'
-import { ANALYSIS_RULES, buildThinDataPremiaRead, citedBackgroundSources, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, tagDealScope, validateAnalysis, validateNarrativeCounts } from '@/lib/analysis/core'
+import { ANALYSIS_RULES, buildThinDataPremiaRead, citedBackgroundSources, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, validateAnalysis, validateNarrativeCounts } from '@/lib/analysis/core'
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
@@ -357,8 +358,7 @@ async function getStoredSignalData(sector: string, geography: string, rawQuery: 
     const dealRows = relevanceCandidates.filter(row => {
       const match = storedRelevance.get(row.url) ?? storedRelevance.get(row.title)
       if (!match) return false
-      const tags = tagDealScope({ sector, geography, targetSector: match.target_sector, targetGeography: match.target_geography, sectorMatchHint: match.is_sector_match })
-      return Boolean(match.is_sector_match && match.is_geography_match && match.confidence >= 0.68 && tags.is_core)
+      return isCoreDealRelevant(match, sector, geography)
     })
 
     const relevantNarrative = narrativeRows.filter(item =>
@@ -493,72 +493,6 @@ function isTopicRelevant(title: string, rawQuery: string): boolean {
   return terms.every(term => t.includes(term))
 }
 
-type ItemRelevanceResult = {
-  url: string
-  title: string
-  is_sector_match: boolean
-  is_geography_match: boolean
-  confidence: number
-  reason: string
-  target_geography?: string
-  target_sector?: string
-  producer?: 'llm' | 'heuristic' | 'unavailable'
-}
-
-function heuristicItemRelevance(
-  title: string,
-  url: string,
-  sector: string,
-  geography: string,
-  rawQuery: string,
-  mode: 'deal' | 'mention' = 'deal'
-): ItemRelevanceResult {
-  const queryTerms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
-    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
-  const text = title.toLowerCase()
-  const targetText = mode === 'deal' ? inferDealTargetText(title) : null
-  const lexical = relevanceScore(title, '', sector, geography, rawQuery)
-  const targetLexical = targetText ? relevanceScore(targetText, '', sector, geography, rawQuery) : lexical
-  const sectorMatch = sector === 'Other'
-    ? (geography !== 'Other' || queryTerms.some(term => text.includes(term)))
-    : mode === 'deal' ? Boolean(targetText && targetLexical.sectorHit) : lexical.sectorHit
-  const geographyMatch = geography === 'Other'
-    ? sector !== 'Other' || Boolean(queryTerms.length)
-    : mode === 'deal' ? Boolean(targetText && targetLexical.geoHit) : lexical.geoHit
-  const targetSector = sector === 'Other' ? (sectorMatch ? 'Other' : undefined) : sectorMatch ? sector : undefined
-  const targetGeography = geography === 'Other' ? (geographyMatch ? 'Global' : undefined) : geographyMatch ? geography : undefined
-  const confidence = sectorMatch && geographyMatch ? 0.95 : Math.min(0.65, (sectorMatch ? 0.4 : 0.1) + (geographyMatch ? 0.25 : 0.1))
-  return {
-    url,
-    title,
-    is_sector_match: sectorMatch,
-    is_geography_match: geographyMatch,
-    confidence,
-    reason: sectorMatch && geographyMatch
-      ? 'Deterministic fallback: the deal target title names both the requested sector and geography.'
-      : !sectorMatch
-        ? 'Off-sector language or a different business category than the thesis.'
-        : 'The deal target could not be tied to the requested geography from its headline.',
-    target_sector: targetSector,
-    target_geography: targetGeography,
-  }
-}
-
-function inferDealTargetText(title: string): string | null {
-  const patterns = [
-    /^(.+?)\s+(?:was\s+)?(?:acquired|bought|purchased)\s+by\b/i,
-    /^(.+?)\s+(?:raises?|raised|secures?|secured|closes?|closed)\s+(?:\$|€|£|₹|[\d])/i,
-    /^(.+?)\s+(?:raises?|raised|secures?|secured|closes?|closed)\s+(?:a|an|its|new|series|seed|funding|investment)\b/i,
-    /\b(?:acquires?|acquired|buys|bought|purchases?|purchased|invests? in|invested in|leads? (?:a )?funding round in)\s+(.+?)(?:\s+for\s+|\s+from\s+|[.,;]|$)/i,
-    /\bfunding round for\s+(.+?)(?:\s+from\s+|[.,;]|$)/i,
-  ]
-  for (const pattern of patterns) {
-    const match = title.match(pattern)
-    if (match?.[1]?.trim()) return match[1].trim()
-  }
-  return null
-}
-
 async function assessRelevanceBatch(
   items: Array<{ title: string; url: string }>,
   thesis: string,
@@ -622,12 +556,11 @@ ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), .
   }, (error: unknown) => {
     console.warn('[relevance] model unavailable', JSON.stringify({ mode, rawQuery, error: error instanceof Error ? error.message : String(error) }))
     if (currentTimer()) currentTimer()!.flags.relevance_degraded = true
-    return new Map(items.map(item => {
-      const heuristic = heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery, mode)
-      const result = { ...heuristic, producer: 'heuristic' as const, reason: `Heuristic relevance fallback after model failure: ${heuristic.reason}` }
-      if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(item.title)) console.info('[relevance-diagnostic]', JSON.stringify({ title: item.title, sector_match: result.is_sector_match, geography_match: result.is_geography_match, confidence: result.confidence, reason: result.reason, producer: result.producer, rawQuery }))
-      return [item.url || item.title, result]
-    }))
+    const fallback = buildHeuristicRelevanceMap(items, sector, geography, rawQuery, mode)
+    for (const result of fallback.values()) {
+      if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(result.title)) console.info('[relevance-diagnostic]', JSON.stringify({ title: result.title, sector_match: result.is_sector_match, geography_match: result.is_geography_match, confidence: result.confidence, reason: result.reason, producer: result.producer, rawQuery }))
+    }
+    return fallback
   })
 }
 
@@ -868,8 +801,7 @@ async function getDealData(geography: string, rawQuery: string, expansion?: { se
   const relevantDealItems = dealItems.filter(item => {
     const match = relevanceMap.get(item.url) ?? relevanceMap.get(item.title)
     if (!match) return false
-    const tags = tagDealScope({ sector: expansion?.sector ?? 'Other', geography, targetSector: match.target_sector, targetGeography: match.target_geography, sectorMatchHint: match.is_sector_match })
-    return match.is_sector_match && match.is_geography_match && match.confidence >= 0.68 && tags.is_core
+    return isCoreDealRelevant(match, expansion?.sector ?? 'Other', geography)
   })
 
   const monthMap = new Map<string, number>()
@@ -1608,8 +1540,7 @@ async function handleAnalyse(req: NextRequest) {
     const additions = dealLaneCandidates.filter(item => {
       const match = laneRelevance.get(item.url) ?? laneRelevance.get(item.title)
       if (!match) return false
-      const tags = tagDealScope({ sector, geography, targetSector: match.target_sector, targetGeography: match.target_geography, sectorMatchHint: match.is_sector_match })
-      return Boolean(match.is_sector_match && match.is_geography_match && match.confidence >= 0.68 && tags.is_core) &&
+      return isCoreDealRelevant(match, sector, geography) &&
         !sameStartupDeal(item, [...trackedBeforeStartup, ...dealLaneCandidates.slice(0, dealLaneCandidates.indexOf(item))])
     })
       .map(item => ({ ...item, source: item.source || 'Public source lane' }))

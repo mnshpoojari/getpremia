@@ -1,8 +1,9 @@
 import { GoogleGenerativeAI, type GenerationConfig } from '@google/generative-ai'
 import { currentTimer } from './timing'
 import { retryAIRequest } from './aiRetry.js'
-import { GeminiTimeoutError, withModelTimeout } from './timeout.js'
+import { GeminiTimeoutError } from './timeout.js'
 import { MODELS } from './models.js'
+import { callGeminiWithClient } from './geminiCall.js'
 
 // Every Gemini model name used by the thesis flow and the analyse route lives here.
 // Change a name (or set the env var) to switch models; no other file needs to change.
@@ -83,8 +84,6 @@ export type CallModelOptions = {
   googleSearch?: boolean
 }
 
-type UsageMetadata = { thoughtsTokenCount?: number; candidatesTokenCount?: number }
-
 // Gemini only. The installed SDK's types do not include thinkingConfig, but it forwards generationConfig as-is,
 // so thinkingBudget: 0 reaches the API; the reported thinking-token count is the proof.
 export async function callModel(model: string, prompt: string, opts: CallModelOptions = {}): Promise<string> {
@@ -100,46 +99,12 @@ export async function callModel(model: string, prompt: string, opts: CallModelOp
     ...(opts.maxOutputTokens ? { maxOutputTokens: opts.maxOutputTokens } : {}),
     thinkingConfig: { thinkingBudget: 0 },
   } as GenerationConfig
-  const generativeModel = getClient().getGenerativeModel({
-    model,
-    generationConfig,
-    ...(opts.googleSearch ? { tools: [{ googleSearchRetrieval: {} }] } : {}),
-  })
   const timer = currentTimer()
-  const label = opts.label ?? ''
-  const purpose = ['parse', 'maturity', 'relevance', 'translate', 'premia_read'].includes(label)
-    ? label
-    : label === 'translation' ? 'translate' : 'synthesis'
-  const started = Date.now()
-  const execute = async () => {
-    try {
-      const result = await generativeModel.generateContent(prompt)
-      const usage = result.response.usageMetadata as UsageMetadata | undefined
-      const thinking = usage?.thoughtsTokenCount ?? 0
-      if (opts.usage) {
-        opts.usage.thinkingTokens = thinking
-        opts.usage.outputTokens = usage?.candidatesTokenCount
-      }
-      currentTimer()?.noteThinking(opts.label ?? model, thinking)
-      timer?.recordGeminiCall(purpose, 200, Date.now() - started)
-      return result.response.text()
-    } catch (err) {
-      const error = err as { status?: number; statusCode?: number; message?: string }
-      const message = String(error?.message ?? err)
-      const explicitStatus = Number(error?.status ?? error?.statusCode)
-      const parsedStatus = Number.isFinite(explicitStatus)
-        ? explicitStatus
-        : /\b429\b|quota|rate.?limit|resource.?exhausted/i.test(message)
-          ? 429
-          : Number(/\b5\d\d\b/.exec(message)?.[0])
-      const status = Number.isFinite(parsedStatus) ? parsedStatus : 'error'
-      if (isQuotaError(err)) currentTimer()?.noteQuota(model)
-      timer?.recordGeminiCall(purpose, status, Date.now() - started)
-      throw err
-    }
-  }
-  const call = () => timer ? timer.withGeminiSlot(execute) : execute()
-  return withModelTimeout(call(), opts.timeoutMs ?? ANALYSE_CALL_TIMEOUT_MS, opts.label ?? model)
+  const text = await callGeminiWithClient({
+    client: getClient(), model, prompt, generationConfig, googleSearch: opts.googleSearch,
+    timer, label: opts.label ?? '', timeoutMs: opts.timeoutMs ?? ANALYSE_CALL_TIMEOUT_MS, usage: opts.usage,
+  })
+  return text
 }
 
 function retryable(err: unknown): boolean {

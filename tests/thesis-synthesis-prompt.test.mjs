@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { buildUnavailableBriefing, buildSynthesisPrompt, BRIEFING_LABELS } from '../lib/thesis/synthesisPrompt.ts'
 import { parseSynthesisBriefing } from '../lib/thesis/format.js'
 import { withRelevanceFallback } from '../lib/analysis/relevanceFallback.js'
+import { buildHeuristicRelevanceMap, isCoreDealRelevant } from '../lib/analysis/relevance.ts'
 import { GeminiSemaphore } from '../lib/thesis/geminiLimiter.js'
 
 const base = {
@@ -52,21 +53,28 @@ test('provider failure fallback contains only retry message and real sourced fig
 
 test('429 relevance retries once and then uses the heuristic result without dropping matching deals', async () => {
   let modelCalls = 0
-  const heuristic = new Map([
-    ['dogfood', { is_sector_match: true, is_geography_match: true }],
-    ['other', { is_sector_match: false, is_geography_match: true }],
-  ])
+  const headlines = [
+    { title: "China's Waggy Feast dog food maker raises $10m for expansion", url: 'https://example.test/waggy' },
+    { title: 'China battery materials startup raises $10m', url: 'https://example.test/battery' },
+    { title: 'US pet food company acquires a Chinese logistics provider', url: 'https://example.test/logistics' },
+  ]
+  const heuristicCount = [...buildHeuristicRelevanceMap(headlines, 'Retail & Consumer', 'China', 'dog food', 'deal').values()]
+    .filter(match => isCoreDealRelevant(match, 'Retail & Consumer', 'China')).length
   const waitDurations = []
   let degraded = false
   const result = await withRelevanceFallback(async () => {
     modelCalls++
     throw Object.assign(new Error('quota limit'), { status: 429 })
-  }, () => { degraded = true; return heuristic }, async ms => waitDurations.push(ms))
+  }, () => {
+    degraded = true
+    return buildHeuristicRelevanceMap(headlines, 'Retail & Consumer', 'China', 'dog food', 'deal')
+  }, async ms => waitDurations.push(ms))
   assert.equal(modelCalls, 2)
   assert.deepEqual(waitDurations, [1_000])
   assert.equal(degraded, true)
-  assert.equal([...result.values()].filter(item => item.is_sector_match && item.is_geography_match).length, 1)
-  assert.equal([...heuristic.values()].filter(item => item.is_sector_match && item.is_geography_match).length, 1)
+  const resultingCoreDealCount = [...result.values()].filter(match => isCoreDealRelevant(match, 'Retail & Consumer', 'China')).length
+  assert.equal(heuristicCount, 1)
+  assert.equal(resultingCoreDealCount, heuristicCount)
 })
 
 test('Gemini semaphore never runs more than three calls at once', async () => {
