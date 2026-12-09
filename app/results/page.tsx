@@ -1336,7 +1336,10 @@ function ResultsContent() {
   const handlePin = async () => {
     if (!data) return
     const note = {
-      id: crypto.randomUUID(), text: thesis, state: data.classification.consensus.state,
+      id: crypto.randomUUID(), text: thesis,
+      state: data.classification.direction === 'Insufficient Data' ? 'INSUFFICIENT DATA'
+        : data.classification.direction === 'Early signal (limited data)' ? 'EARLY SIGNAL'
+          : data.classification.consensus.state,
       x: 20, y: 30,
       tilt: (Math.random() - 0.5) * 6,
       deals30: data.counts.core30d, deals90: data.counts.core90d, media: data.counts.mediaItems90d ?? 0,
@@ -1492,22 +1495,21 @@ function ResultsContent() {
             <button
               className="results-pin-button"
               onClick={handlePin}
-              disabled={!canShareAnalysis}
               onPointerDown={() => setPinPressed(true)}
               onPointerUp={() => setPinPressed(false)}
               onPointerLeave={() => setPinPressed(false)}
               style={{
                 appearance: 'none',
-                '--pin-background': !canShareAnalysis ? 'var(--results-soft-blue)' : pinPressed ? 'var(--results-lime-pressed)' : 'var(--results-lime)',
-                color: canShareAnalysis ? 'var(--ink)' : 'var(--ink-mute)',
+                '--pin-background': pinPressed ? 'var(--results-lime-pressed)' : 'var(--results-lime)',
+                color: 'var(--ink)',
                 fontFamily: "var(--font-sans, 'Instrument Sans', sans-serif)",
                 fontSize: 13,
                 fontWeight: 700,
                 padding: '7px 16px',
                 borderRadius: 999,
-                cursor: canShareAnalysis ? 'pointer' : 'not-allowed',
+                cursor: 'pointer',
               } as CSSProperties}>
-              {canShareAnalysis ? 'Pin to Pad' : 'Preliminary'}
+              Pin to Pad
             </button>
             <span style={{
               marginTop: 6,

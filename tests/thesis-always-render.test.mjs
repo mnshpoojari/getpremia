@@ -62,6 +62,16 @@ test('page always invokes thesis after successful analysis; no classification ga
   assert.match(thesisRoute, /export const maxDuration = 60/)
 })
 
+test('results with insufficient data can still be pinned to the Pad', async () => {
+  const page = await readFile(new URL('../app/results/page.tsx', import.meta.url), 'utf8')
+  const pinButton = page.match(/<button\s+className="results-pin-button"[\s\S]*?<\/button>/)?.[0]
+  assert.ok(pinButton, 'results page has a Pin to Pad control')
+  assert.match(pinButton, /onClick=\{handlePin\}/)
+  assert.match(pinButton, /Pin to Pad/)
+  assert.doesNotMatch(pinButton, /disabled=/)
+  assert.match(page, /data\.classification\.direction === 'Insufficient Data' \? 'INSUFFICIENT DATA'/)
+})
+
 test('deterministic fallback uses plain scope language and lists up to five tracked deals by date', () => {
   const params = {
     sector: 'Defence & Aerospace', geography: 'India', count90d: 1, count365d: 2,
