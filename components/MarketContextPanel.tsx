@@ -1,7 +1,7 @@
 'use client'
 
 import type { MarketContextResult } from '@/lib/queries/marketContext'
-import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards, marketYearLabel, sourceTitleOrDomain } from '@/lib/queries/marketContextDisplay'
+import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards, marketYearLabel, sourceTitleOrDomain, canDisplayMultiple } from '@/lib/queries/marketContextDisplay'
 
 interface Props {
   data: MarketContextResult
@@ -57,8 +57,7 @@ function MetricCell({
 }
 
 export default function MarketContextPanel({ data, isMobile, prominent = false, fallbackGeography }: Props) {
-  const hasValidMultiple = (value: number | null) => value != null && Number.isFinite(value) && value > 0
-  const cagrValue = data.cagr.value != null && data.cagr.source_title && data.cagr.source_url && data.cagr.value > 0 && data.cagr.scope_match !== 'unverified'
+  const cagrValue = data.cagr.value != null && data.cagr.source_title && data.cagr.source_url && data.cagr.value > 0 && data.cagr.scope_match !== 'unverified' && Boolean(data.cagr.geography_scope) && data.cagr.geography_scope !== 'Geography not verified'
     ? `${data.cagr.value.toFixed(1)}%`
     : null
 
@@ -77,8 +76,8 @@ export default function MarketContextPanel({ data, isMobile, prominent = false, 
 
   const evRevTitle = sourceTitleOrDomain(data.ev_revenue.source_title, data.ev_revenue.source_url)
   const evEbitdaTitle = sourceTitleOrDomain(data.ev_ebitda.source_title, data.ev_ebitda.source_url)
-  const evRevValue = hasValidMultiple(data.ev_revenue.value) && evRevTitle && data.ev_revenue.source_url && data.ev_revenue.segment_scope ? `${data.ev_revenue.value!.toFixed(1)}x` : null
-  const evEbitdaValue = hasValidMultiple(data.ev_ebitda.value) && evEbitdaTitle && data.ev_ebitda.source_url && data.ev_ebitda.segment_scope ? `${data.ev_ebitda.value!.toFixed(1)}x` : null
+  const evRevValue = canDisplayMultiple(data.ev_revenue, evRevTitle, fallbackGeography) ? `${data.ev_revenue.value!.toFixed(1)}x` : null
+  const evEbitdaValue = canDisplayMultiple(data.ev_ebitda, evEbitdaTitle, fallbackGeography) ? `${data.ev_ebitda.value!.toFixed(1)}x` : null
   const multipleSub = (field: typeof data.ev_revenue) => [field.segment_scope, geographyLabel(field), `published ${field.publication_date ?? 'date not stated'}`].filter(Boolean).join(' · ')
 
   const metrics = [

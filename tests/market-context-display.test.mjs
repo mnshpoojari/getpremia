@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards } from '../lib/queries/marketContextDisplay.js'
-import { marketYearLabel, sourceTitleOrDomain, conflictingCandidateNote } from '../lib/queries/marketContextDisplay.js'
+import { marketYearLabel, sourceTitleOrDomain, conflictingCandidateNote, canDisplayMultiple } from '../lib/queries/marketContextDisplay.js'
 
 const field = {
   value: 295,
@@ -25,6 +25,10 @@ test('market size renders for matching geography and stated market year with tit
 
 test('missing year displays as year not stated', () => assert.equal(marketYearLabel(null), 'year not stated'))
 test('missing multiple title uses its page domain', () => assert.equal(sourceTitleOrDomain(null, 'https://www.example.com/page'), 'example.com'))
+test('multiple hides when its geography or industry coverage is unknown', () => {
+  assert.equal(canDisplayMultiple({value: 24, source_url:'https://example.com', geography_scope:'Geography not verified', segment_scope:'SaaS'}, 'example.com', 'United States'), false)
+  assert.equal(canDisplayMultiple({value: 24, source_url:'https://example.com', geography_scope:'Global', segment_scope:'SaaS'}, 'example.com', 'United States'), true)
+})
 test('candidate disagreement note is generated above three times', () => {
   const rows = [{metric_type:'market_size',value:10,accepted:true,stated_year:2025,stated_geography:'United States'},{metric_type:'market_size',value:40,accepted:true,stated_year:null,stated_geography:'Global'}]
   assert.equal(conflictingCandidateNote(rows, 'market_size'), 'Sources disagree; other estimates range from 10 to 40.')
