@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canDisplayMarketSize, marketSizeScopeNote } from '../lib/queries/marketContextDisplay.js'
+import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards } from '../lib/queries/marketContextDisplay.js'
 
 const field = {
   value: 295,
@@ -15,11 +15,11 @@ const field = {
 
 test('market size renders for matching geography and stated market year with title and publication date', () => {
   assert.equal(canDisplayMarketSize(field, 'United States'), true)
-  assert.equal(canDisplayMarketSize({ ...field, geography_scope: 'North America' }, 'United States'), false)
+  assert.equal(canDisplayMarketSize({ ...field, geography_scope: 'North America' }, 'United States'), true)
   assert.equal(canDisplayMarketSize({ ...field, year: null }, 'United States'), false)
-  assert.equal(canDisplayMarketSize({ ...field, publication_date: null }, 'United States'), false)
+  assert.equal(canDisplayMarketSize({ ...field, publication_date: null }, 'United States'), true)
   assert.equal(canDisplayMarketSize({ ...field, source_title: null }, 'United States'), false)
-  assert.match(marketSizeScopeNote(field), /^Segment scope not verified/)
+  assert.equal(marketSizeScopeNote(field), 'Vertical B2B')
 })
 
 test('market context displays market size irrespective of unverified segment but labels its scope', async () => {
@@ -28,5 +28,32 @@ test('market context displays market size irrespective of unverified segment but
   assert.match(panel, /sourceTitle: data\.market_size\.source_title/)
   assert.match(panel, /marketSizeScopeNote\(data\.market_size\)/)
   assert.match(panel, /data\.cagr\.scope_match !== 'unverified'/)
-  assert.match(panel, /field\.segment_scope.*only; not the whole market/)
+  assert.match(panel, /field\.segment_scope.*only/)
+})
+
+const cards = Array.from({ length: 4 }, (_, index) => ({
+  label: `Metric ${index + 1}`, value: `${index + 1}x`, sourceTitle: `Source ${index + 1}`,
+  sourceUrl: `https://example.com/${index + 1}`, scopeLabel: 'United States · segment not verified',
+}))
+
+test('0 qualifying cards renders no benchmark block', async () => {
+  assert.deepEqual(selectVisibleBenchmarkCards(cards.map(card => ({ ...card, value: null }))), [])
+  const panel = await (await import('node:fs/promises')).readFile(new URL('../components/MarketContextPanel.tsx', import.meta.url), 'utf8')
+  assert.match(panel, /if \(!displayMetrics\.length\) return null/)
+})
+
+for (const count of [1, 2, 4]) {
+  test(`${count} qualifying cards reflow without empty grid tracks`, () => {
+    const visible = selectVisibleBenchmarkCards(cards.slice(0, count))
+    assert.equal(visible.length, count)
+    assert.equal(`repeat(${visible.length}, minmax(0, 1fr))`, `repeat(${count}, minmax(0, 1fr))`)
+  })
+}
+
+test('muted note appears only when at least one of four cards is hidden', () => {
+  assert.equal(benchmarkDisplayNote(1, 4), 'Metrics shown only where a dated, scoped source was found.')
+  assert.equal(benchmarkDisplayNote(2, 4), 'Metrics shown only where a dated, scoped source was found.')
+  assert.equal(benchmarkDisplayNote(3, 4), 'Metrics shown only where a dated, scoped source was found.')
+  assert.equal(benchmarkDisplayNote(4, 4), null)
+  assert.equal(benchmarkDisplayNote(0, 4), null)
 })

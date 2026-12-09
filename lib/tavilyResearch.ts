@@ -275,16 +275,18 @@ export type TavilyResult = {
 }
 
 export async function runSearch(client: ReturnType<typeof tavily>, query: string): Promise<TavilyResult[]> {
-  try {
-    const res = await client.search(query, {
-      maxResults: 3,
-      searchDepth: 'advanced',
-      includeAnswer: false,
-    })
-    return (res.results ?? []).filter(r => !isSpammy(r.url))
-  } catch {
-    return []
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const res = await Promise.race([
+        client.search(query, { maxResults: 3, searchDepth: 'advanced', includeAnswer: false }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Tavily timeout')), 9000) }),
+      ])
+      return (res.results ?? []).filter(r => !isSpammy(r.url))
+    } catch { if (attempt === 1) return [] }
+    finally { if (timer) clearTimeout(timer) }
   }
+  return []
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────
@@ -301,15 +303,18 @@ export async function getMarketResearch(
   const sec = searchQuery ?? sector
 
   // Run all searches in parallel
-  const [cagrResults, sizeResults, valuationResults, fundingResults, competitiveResults, trendsResults] =
+  const [cagrBatches, sizeBatches, valuationBatches, fundingResults, competitiveResults, trendsResults] =
     await Promise.all([
-      runSearch(client, `${geo} ${sec} market CAGR compound annual growth rate`),
-      runSearch(client, `${geo} ${sec} market size billion USD revenue`),
-      runSearch(client, `${sec} ${geo} EV revenue multiple EV EBITDA valuation`),
+      Promise.all([runSearch(client, `${sec} market CAGR forecast ${geo}`)]),
+      Promise.all([runSearch(client, `${sec} market size ${geo}`), runSearch(client, `${sec} industry revenue ${geo} ${new Date().getFullYear()}`), runSearch(client, `${sec} market report ${geo}`)]),
+      Promise.all([runSearch(client, `${sec} EV/revenue multiple`), runSearch(client, `${sec} valuation multiples EV/EBITDA`), runSearch(client, `Damodaran ${sec} US industry EV/Sales EV/EBITDA industry data`)]),
       runSearch(client, `${geo} ${sec} startup funding investment venture capital 2024`),
       runSearch(client, `${geo} ${sec} competitive landscape key players market`),
       runSearch(client, `${geo} ${sec} market trends emerging opportunities 2024`),
     ])
+  const cagrResults = cagrBatches.flat()
+  const sizeResults = sizeBatches.flat()
+  const valuationResults = valuationBatches.flat()
 
   // Deduplicate across all results by URL
   const seenUrls = new Set<string>()

@@ -1218,6 +1218,7 @@ function ResultsContent() {
   const { user } = useAuth()
   const thesis = searchParams.get('thesis') ?? ''
   const [data, setData] = useState<Analysis | null>(null)
+  const [benchmarks, setBenchmarks] = useState<MarketContextResult | null>(null)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -1329,12 +1330,16 @@ function ResultsContent() {
         if (cancelled) return
         const analysis = decodeTextTree(d.analysis) as Analysis
         setData(analysis)
+        fetch(`/api/benchmarks?sector=${encodeURIComponent(analysis.query.sector)}&geo=${encodeURIComponent(analysis.query.geography)}`, { signal: AbortSignal.timeout(45_000) })
+          .then(r => r.ok ? r.json() : null).then(value => { if (!cancelled && value) setBenchmarks(value as MarketContextResult) }).catch(() => undefined)
         setLoading(false)
         void loadThesis(analysis.narrative.fullAnalysisInputs)
       })
       .catch(e => { if (cancelled) return; setError(e instanceof Error ? e.message : 'Unknown error'); setLoading(false) })
     return () => { cancelled = true }
   }, [thesis, router])
+
+  const market = benchmarks ?? data?.market ?? null
 
   const handlePin = async () => {
     if (!data) return
@@ -1663,9 +1668,9 @@ function ResultsContent() {
                 {data.note && <div role="status" className="results-card" style={{ marginTop: 10, padding: '10px 14px', fontSize: 12, lineHeight: 1.5, color: 'var(--ink-soft)', borderLeft: '3px solid var(--results-gold)' }}>
                   {data.note}
                 </div>}
-                {data.classification.lowDataMode && data.market && (
+                {data.classification.lowDataMode && market && (
                   <div className="fade-up results-prominent-benchmarks">
-                    <MarketContextPanel data={data.market} isMobile={isMobile} prominent fallbackGeography={data.query.geography} />
+                    <MarketContextPanel data={market ?? data.market} isMobile={isMobile} prominent fallbackGeography={data.query.geography} />
                   </div>
                 )}
                 {isThinData && (data.context) && <div className="fade-up" data-state={sectionStates.context} style={{ display: 'grid', gap: 12, marginTop: 12 }}>
@@ -1740,8 +1745,8 @@ function ResultsContent() {
                     {data.narrative.premiaRead}
                   </p>
                   {isThinData && (() => {
-                    const size = data.market?.market_size
-                    const cagr = data.market?.cagr
+                    const size = market?.market_size
+                    const cagr = market?.cagr
                     const sizeValue = size?.value == null ? null : size.value >= 1000 ? `$${(size.value / 1000).toFixed(1)}T` : `$${size.value.toFixed(1)}bn`
                     const contextItems = [
                       sizeValue && size?.publication_date ? `Market-size projection: ${sizeValue} for ${size.geography_scope ?? data.query.geography}, ${size.year ?? 'period not stated'}; ${size.source_name ?? 'source'} published ${size.publication_date}.` : null,
@@ -1895,9 +1900,9 @@ function ResultsContent() {
             ) : null}
 
             {/* MARKET CONTEXT PANEL — after chart for data-rich searches */}
-            {!data?.classification.lowDataMode && data?.market && (
+            {data && !data.classification.lowDataMode && market && (
               <div className="fade-up">
-                <MarketContextPanel data={data.market} isMobile={isMobile} fallbackGeography={data.query.geography} />
+                <MarketContextPanel data={market ?? data.market} isMobile={isMobile} fallbackGeography={data.query.geography} />
               </div>
             )}
 
@@ -2060,3 +2065,4 @@ export default function ResultsPage() {
     </Suspense>
   )
 }
+

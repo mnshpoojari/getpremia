@@ -22,7 +22,11 @@ export type MarketContextResult = {
   key_insight: string | null
   key_insight_source?: { source: string; url: string } | null
   research_sources?: { title: string; url: string; source: string; date: string | null; content: string }[]
+  candidates?: BenchmarkCandidate[]
+  searched?: { sector: string; geography: string; source_count: number; reasons: Record<string, string> }
 }
+
+export type BenchmarkCandidate = { metric_type: 'market_size'|'cagr'|'ev_revenue'|'ev_ebitda'; value: number; unit: string; stated_geography: string|null; stated_segment: string|null; stated_year: number|null; publication_date: string|null; source_title: string; url: string; accepted: boolean; rejection_reason: string|null }
 
 // ── Supabase helpers ───────────────────────────────────────────────────────────
 
@@ -60,6 +64,16 @@ async function checkCache(
   } catch {
     return null
   }
+}
+
+export async function getCachedMarketContextDebug(sector: string, geography: string) {
+  const params = new URLSearchParams({ select: 'result,fetched_at', sector: `eq.${sector}`, geography: `eq.${geography}`, order: 'fetched_at.desc', limit: '1' })
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/market_context_cache?${params}`, { headers: sbHeaders(), signal: AbortSignal.timeout(5000) })
+    if (!res.ok) return null
+    const rows = await res.json() as { result: MarketContextResult; fetched_at: string }[]
+    return rows[0] ?? null
+  } catch { return null }
 }
 
 async function upsertCache(
@@ -226,7 +240,7 @@ export async function getMarketContext(
 ): Promise<MarketContextResult | null> {
   // Cache under the specific search query when provided, not the broad sector
   // label — "protein" and "Agriculture Tech" should have separate cache entries
-  const cacheKey = searchQuery ?? sector
+  const cacheKey = sector
   try {
     const cached = await checkCache(cacheKey, geography)
     if (cached) {
@@ -241,6 +255,22 @@ export async function getMarketContext(
     // Tavily retrieves, Gemini synthesises
     const research = await getMarketResearch(sector, geography, searchQuery)
     const result   = await buildResult(research)
+    if (result) {
+      const c: BenchmarkCandidate[] = []
+      const add = (metric_type: BenchmarkCandidate['metric_type'], value: number|null, unit: string, title: string|null, url: string|null, geo: string|null, segment: string|null, year: number|null, date: string|null) => {
+        if (value == null || !title || !url) return
+        const exactGeo = String(geo ?? '').toLowerCase() === geography.toLowerCase() || geo === 'Global'
+        const valid = value > 0 && exactGeo
+        c.push({ metric_type, value, unit, stated_geography: geo, stated_segment: segment, stated_year: year, publication_date: date, source_title: title, url, accepted: valid, rejection_reason: valid ? null : value <= 0 ? 'non_positive_value' : 'geography_scope_not_qualified' })
+      }
+      const sourceFor = (url: string|null) => research.research_sources.find(s => s.url === url)
+      for (const x of research.growth_signals.market_size_estimates) add('market_size', x.value_usd_bn, 'USD bn', x.source_title, x.source_url, x.geography_scope, x.segment_scope, x.year, x.source_date)
+      for (const x of research.growth_signals.cagr_estimates) add('cagr', x.value, '%', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date)
+      for (const key of ['ev_revenue','ev_ebitda'] as const) { const x = research.valuation_context[key]; const s = sourceFor(x.source_url); add(key, x.value, 'x', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date ?? s?.date ?? null) }
+      result.candidates = c
+      result.searched = { sector: searchQuery ?? sector, geography, source_count: research.research_sources.length, reasons: Object.fromEntries((['market_size','cagr','ev_revenue','ev_ebitda'] as const).map(k => [k, c.some(x => x.metric_type === k && x.accepted) ? 'qualified candidate found' : `${research.research_sources.length} sources found, none gave a qualified ${geography} figure`])) }
+      console.info('[benchmarks-candidates]', JSON.stringify({ sector: cacheKey, geography, candidates: c }))
+    }
 
     if (result) {
       await Promise.all([
