@@ -3,6 +3,7 @@ import { tavily } from '@tavily/core'
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 export type SourcedMetric<T> = T & {
+  source_title: string
   source_name: string
   source_url: string
   source_date: string | null
@@ -24,6 +25,7 @@ export type MarketSizeEstimate = SourcedMetric<{
 
 export type ValuationMetric = {
   value: number | null
+  source_title: string | null
   source_name: string | null
   source_url: string | null
   geography_scope: string | null
@@ -121,14 +123,18 @@ function extractMarketSize(text: string): { value_usd_bn: number; year: number |
     /(?:USD|US\$|\$)\s*(\d[\d,]*\.?\d*)\s*(trillion)\b/i,
   ]
   for (const re of patterns) {
-    const m = text.match(re)
+    const m = re.exec(text)
     if (m) {
       const raw = parseFloat(m[1].replace(/,/g, ''))
       if (!isFinite(raw) || raw <= 0) continue
       const unit = m[2]?.toLowerCase()
       const value_usd_bn = unit === 'trillion' ? raw * 1000 : raw
       if (value_usd_bn > 0.01 && value_usd_bn < 100_000) {
-        const yearMatch = text.match(/\b(20\d\d)\b/)
+        const sentenceStart = Math.max(text.lastIndexOf('.', m.index), text.lastIndexOf('!', m.index), text.lastIndexOf('?', m.index)) + 1
+        const sentenceEndCandidates = ['.', '!', '?'].map(mark => text.indexOf(mark, m.index + m[0].length)).filter(index => index >= 0)
+        const sentenceEnd = sentenceEndCandidates.length ? Math.min(...sentenceEndCandidates) : text.length
+        const metricSentence = text.slice(sentenceStart, sentenceEnd)
+        const yearMatch = metricSentence.match(/\b(20\d\d)\b/)
         const year = yearMatch ? parseInt(yearMatch[1]) : null
         return { value_usd_bn, year }
       }
@@ -321,7 +327,7 @@ export async function getMarketResearch(
 
   // Common alternate forms for geographies — Tavily results rarely use the full name
   const GEO_ALIASES: Record<string, string[]> = {
-    'united states': ['united states', ' us ', 'u.s.', 'usa', 'american', 'north america'],
+    'united states': ['united states', ' us ', 'u.s.', 'usa', 'american'],
     'united kingdom': ['united kingdom', ' uk ', 'u.k.', 'british', 'england'],
     'india': ['india', 'indian'],
     'uae': ['uae', 'united arab emirates', 'emirati'],
@@ -354,6 +360,7 @@ export async function getMarketResearch(
       cagrEstimates.push({
         ...extracted,
         geography_scope: geographyVerified ? geography : 'Geography scope not stated',
+        source_title: r.title,
         source_name: sourceName(r.url, r.title),
         source_url: r.url,
         source_date: r.publishedDate ?? null,
@@ -376,6 +383,7 @@ export async function getMarketResearch(
       sizeEstimates.push({
         ...extracted,
         geography_scope: geographyVerified ? geography : 'Geography scope not stated',
+        source_title: r.title,
         source_name: sourceName(r.url, r.title),
         source_url: r.url,
         source_date: r.publishedDate ?? null,
@@ -386,12 +394,13 @@ export async function getMarketResearch(
   }
 
   // Extract valuation multiples
-  const ev_revenue: ValuationMetric = { value: null, source_name: null, source_url: null, geography_scope: null, source_date: null, segment_scope: null, scope_match: null }
+  const ev_revenue: ValuationMetric = { value: null, source_title: null, source_name: null, source_url: null, geography_scope: null, source_date: null, segment_scope: null, scope_match: null }
   const ev_ebitda: ValuationMetric = { ...ev_revenue }
   const setMetric = (metric: ValuationMetric, value: number, r: TavilyResult, excerpt: string) => {
     const geographyVerified = matchesGeo(excerpt)
     const segment = metricSegmentScope(excerpt, sec)
     metric.value = value
+    metric.source_title = r.title
     metric.source_name = sourceName(r.url, r.title)
     metric.source_url = r.url
     metric.source_date = r.publishedDate ?? null
@@ -430,6 +439,7 @@ export async function getMarketResearch(
         cagrEstimates.push({
           ...cagr,
           geography_scope: 'Global',
+          source_title: r.title,
           source_name: sourceName(r.url, r.title),
           source_url: r.url,
           source_date: r.publishedDate ?? null,
@@ -442,6 +452,7 @@ export async function getMarketResearch(
         sizeEstimates.push({
           ...size,
           geography_scope: 'Global',
+          source_title: r.title,
           source_name: sourceName(r.url, r.title),
           source_url: r.url,
           source_date: r.publishedDate ?? null,

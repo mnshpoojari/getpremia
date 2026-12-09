@@ -10,9 +10,11 @@ import { supabase } from '@/lib/supabase-client'
 import { buildDeterministicSectorAnalysis } from '@/lib/thesis/deterministic'
 import { postThesisInputs } from '@/lib/thesis/client'
 import { normaliseThesisMarkdown } from '@/lib/thesis/format'
+import { decodeTextTree } from '@/lib/thesis/displayText.js'
 import { sourceGroups } from '@/lib/thesis/sourceGroups'
 import type { SectorContext } from '@/lib/queries/sectorContext'
 import { pluralize, resultsSectionState } from '@/lib/analysis/core'
+import { cleanPrimerClaimText, dedupePrimerClaims } from '@/lib/queries/primerText.js'
 
 function useIsMobile(breakpoint = 700) {
   const [isMobile, setIsMobile] = useState(false)
@@ -49,16 +51,17 @@ type EvidenceItem = { title: string; url: string; published_date: string; source
 
 
 function SectorPrimer({ context, expanded = false }: { context: SectorContext; expanded?: boolean }) {
+  const claimsBySection = context.primer.map(section => ({ ...section, claims: dedupePrimerClaims(section.claims) as typeof section.claims }))
   return <details open={expanded} className="results-card results-sector-primer" aria-labelledby="sector-primer-title" style={{ padding: '18px 20px' }}>
     <summary style={{ cursor: 'pointer', listStyle: 'none' }}>
       <div className="mini-label">BACKGROUND RESEARCH · NOT DEAL SIGNAL</div>
       <h2 id="sector-primer-title" className="serif" style={{ fontSize: 21, margin: '5px 0 0' }}>Sector primer</h2>
     </summary>
-    {context.primer.length ? <div style={{ display: 'grid', gap: 14, marginTop: 14 }}>
-      {context.primer.map(section => <div key={section.key}>
+    {claimsBySection.some(section => section.claims.length) ? <div style={{ display: 'grid', gap: 14, marginTop: 14 }}>
+      {claimsBySection.filter(section => section.claims.length).map(section => <div key={section.key}>
         <h3 className="serif" style={{ fontSize: 16, margin: '0 0 5px' }}>{section.title}</h3>
         {section.claims.map((claim, index) => <p key={`${section.key}-${index}`} style={{ margin: '0 0 7px', fontSize: 13, lineHeight: 1.65, color: 'var(--ink-soft)' }}>
-          {!/^according to\b/i.test(claim.text) && <>According to {claim.sourceIds.map(id => context.sources.find(source => source.id === id)?.source).filter(Boolean).join(' and ') || 'the cited source'}, </>}{claim.text}{claim.sourceIds.map(id => <a key={id} href={`#sector-primer-source-${id}`} aria-label={`Source ${id}`} style={{ verticalAlign: 'super', fontSize: 9, marginLeft: 2, color: 'var(--results-gold)' }}>[{id}]</a>)}
+          {!/^according to\b/i.test(cleanPrimerClaimText(claim.text)) && <>According to {claim.sourceIds.map(id => context.sources.find(source => source.id === id)?.source).filter(Boolean).join(' and ') || 'the cited source'}, </>}{cleanPrimerClaimText(claim.text)}{claim.sourceIds.map(id => <a key={id} href={`#sector-primer-source-${id}`} aria-label={`Source ${id}`} style={{ verticalAlign: 'super', fontSize: 9, marginLeft: 2, color: 'var(--results-gold)' }}>[{id}]</a>)}
         </p>)}
       </div>)}
     </div> : <p style={{ margin: '12px 0 0', color: 'var(--ink-mute)', fontSize: 12, lineHeight: 1.6 }}>No sourced background claims passed the source and date checks for this run. The benchmarks and dated timeline below remain available where sources were found.</p>}
@@ -1301,7 +1304,7 @@ function ResultsContent() {
         // 13 s so the server's 9 s deadline (plus cache write) is never cut off by the browser.
         const r = await postThesisInputs(inputs, (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(THESIS_REQUEST_TIMEOUT_MS) }))
         if (r.ok) {
-          const j = await r.json()
+          const j = decodeTextTree(await r.json())
           text = typeof j.thesis === 'string' ? j.thesis : ''
           sources = Array.isArray(j.thesis_sources) ? j.thesis_sources : []
         }
@@ -1324,7 +1327,7 @@ function ResultsContent() {
       })
       .then(d => {
         if (cancelled) return
-        const analysis = d.analysis as Analysis
+        const analysis = decodeTextTree(d.analysis) as Analysis
         setData(analysis)
         setLoading(false)
         void loadThesis(analysis.narrative.fullAnalysisInputs)
@@ -1373,7 +1376,6 @@ function ResultsContent() {
       : 'Moderate confidence based on source breadth, data volume, and clarity.'
   )
   const canShareAnalysis = assessment?.showRawVerdict !== false
-  const sourceCount = data?.counts.sourceCount ?? data?.counts.mediaSources ?? 0
   const dealTrackingSourceCount = data?.coverage.dealPublisherCount ?? 0
   const primerBackgroundSources = data?.context.sources ?? []
   const analysisBackgroundSources = (data?.narrative.fullAnalysisSources ?? []).filter(source => source.type !== 'deal_fact' && source.type !== 'headline_only')
@@ -1384,12 +1386,8 @@ function ResultsContent() {
   ].filter(Boolean)).size
   const sourcePoolLine = `Deal-tracking sources: ${dealTrackingSourceCount} · Background sources: ${backgroundSourceCount} (primer ${primerBackgroundSources.length}, analysis ${backgroundAnalysisSourceCount})`
   const noTrackedDeals = Boolean(data && data.counts.core90d === 0 && data.counts.core12m === 0)
-  const zeroDealsDisclosure = data?.query.sector.toLowerCase().includes('b2b saas') && data.query.geography === 'United States'
-    ? "Zero tracked deals reflects Premia's coverage, not market activity. U.S. B2B SaaS is an active market; Premia's tracked sources found no qualifying deals in this window."
-    : `Zero tracked deals reflects Premia's coverage, not market activity. Premia's tracked sources found no qualifying deals for ${data?.query.sector} in ${data?.query.geography} in this window.`
   const policyTimelineCount = data?.context?.timeline.filter(item => item.tier === 'Regional context' && ['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports'].includes(item.tag ?? '')).length ?? 0
   const policyItemsCount = Math.max(data?.deals.policy.length ?? 0, policyTimelineCount)
-  const allTrackedCountsZero = Boolean(data && data.counts.core90d === 0 && (data.counts.mediaItems90d ?? 0) === 0 && sourceCount === 0)
   const hasTrackedChartSignal = Boolean((data?.counts.core12m ?? 0) >= (data?.rules.MIN_DEALS_FOR_CHART ?? 3))
   const contextHasData = Boolean(data && (data.context.primer.some(section => section.claims.length > 0) || data.context.timeline.length > 0 || data.context.indicators.length > 0))
   const sectionStates = {
@@ -1583,7 +1581,7 @@ function ResultsContent() {
           ) : data ? (
             <div className="fade-up">
               <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-mute)' }}>
-                {data.classification.scopeLabel ?? `Based on ${pluralize(data.counts.core90d, 'tracked deal')} and ${pluralize(data.counts.mediaItems90d ?? 0, 'media mention')} over 90 days`} · {sourcePoolLine}
+                {noTrackedDeals ? 'No qualifying tracked deals in this window' : `${data.classification.scopeLabel ?? `Based on ${pluralize(data.counts.core90d, 'tracked deal')} and ${pluralize(data.counts.mediaItems90d ?? 0, 'media mention')} over 90 days`} · ${sourcePoolLine}`}
               </p>
               <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--ink-mute)' }}>Classified on the last 90 days; chart shows 12 months for context.</p>
               <details className="results-data-receipt">
@@ -1620,7 +1618,6 @@ function ResultsContent() {
                   </div>
                 </div>
               </details>
-              {noTrackedDeals && <p style={{ margin: '8px 0 0', fontSize: 11, lineHeight: 1.5, color: 'var(--ink-mute)' }}>{zeroDealsDisclosure}</p>}
             </div>
           ) : null}
         </div>
@@ -1676,9 +1673,7 @@ function ResultsContent() {
                   <KeyIndicators context={(data.context)!} />
                   <SectorTimeline context={(data.context)!} />
                 </div>}
-                {allTrackedCountsZero ? <div className="results-card results-coverage-notes" style={{ padding: '12px 16px', fontSize: 12, lineHeight: 1.6, color: 'var(--ink-soft)' }}>
-                  <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked deals in 90 days: {data.counts.core90d} · Media: {data.counts.mediaItems90d ?? 0} · Filings: {data.deals.filings?.length ?? 0} · Policy: {policyItemsCount} · Startup trackers: {data.deals.startupTrackers?.length ?? 0}. {noTrackedDeals ? zeroDealsDisclosure : 'This reflects tracked coverage, not total market activity.'}
-                </div> : <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
+                {!noTrackedDeals && <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
                   {[
                     { label: 'Deals · 30d', value: data.counts.core30d, sub: displayVelLabel, color: 'var(--results-terra)' },
                     { label: 'Deals · 90d', value: data.counts.core90d, sub: 'transactions tracked', color: 'var(--results-terra)' },
@@ -1697,18 +1692,16 @@ function ResultsContent() {
                     </div>
                   ))}
                 </div>}
-                {isThinData && !allTrackedCountsZero && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
-                  <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. {noTrackedDeals ? zeroDealsDisclosure : 'Counts do not represent total market activity.'}
-                </div>}
-                {noTrackedDeals && !isThinData && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
-                  <strong>Coverage notes:</strong> {sourcePoolLine}. {zeroDealsDisclosure}
+                {isThinData && !noTrackedDeals && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
+                  <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
                 </div>}
                 {data && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
                   Deal direction · {data.counts.core30d === 0 && data.classification.direction === 'Accelerating' ? 'No 30-day deal activity' : data.classification.direction} · {data.classification.strength} evidence
                 </p>}
                 {thematicStageRow}
-                <section className="results-card" aria-label="What would change this call" data-state={sectionStates.thresholds} style={{ padding: '14px 16px', marginTop: 10 }}>
-                  <div className="mini-label" style={{ marginBottom: 9 }}>WHAT WOULD CHANGE THIS CALL</div>
+                <details className="results-card" aria-label="What would change this call" data-state={sectionStates.thresholds} style={{ padding: '14px 16px', marginTop: 10 }}>
+                  <summary className="mini-label" style={{ cursor: 'pointer' }}>WHAT WOULD CHANGE THIS CALL</summary>
+                  <div style={{ marginTop: 9 }}>
                   {[
                     { label: `Directional classification · ${data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} deals in 90 days`, current: data.counts.core90d, target: data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL },
                     { label: 'Stronger stage · tracked deals', current: data.counts.core90d, target: data.thresholds?.MIN_DEALS_FOR_STAGE ?? 3 },
@@ -1721,7 +1714,8 @@ function ResultsContent() {
                     </div>
                   </div>)}
                   {data.counts.core90d < data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL && <p style={{ margin: '10px 0 0', fontSize: 11, lineHeight: 1.5, color: 'var(--ink-mute)' }}>Directional threshold not met: {data.counts.core90d} of {data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} core deals in 90 days.</p>}
-                </section>
+                  </div>
+                </details>
                 {data.metrics.windowDisagreement && (
                   <p style={{ margin: '10px 0 0', padding: '9px 12px', borderLeft: '2px solid var(--results-gold)', background: 'var(--results-soft-gold)', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.5 }}>
                     {data.metrics.windowDisagreement}
@@ -1792,14 +1786,15 @@ function ResultsContent() {
                         Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {dealTrackingSourceCount} deal-tracking {dealTrackingSourceCount === 1 ? 'source' : 'sources'}.
                       </p>
                     </div>}
-                    {sectionStates.chart === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
+                    {noTrackedDeals && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>No qualifying tracked deals in this window; the chart, deal tape, and recent transactions &amp; mentions are unavailable.</div>}
+                    {!noTrackedDeals && sectionStates.chart === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
                       The deal chart is withheld because the 12-month sample has {pluralize(data.counts.core12m, 'tracked deal')}; {data.rules.MIN_DEALS_FOR_CHART} are needed to chart a pattern. Individual tracked deals remain available below when present.
                     </div>}
                     {data.deals.tape.length > 0 && <SignalExplorer
                       deals={data.deals.tape}
                       analysisAsOf={data.metrics.analysisAsOf}
                     />}
-                    {sectionStates.dealTape === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-mute)', fontSize: 12, lineHeight: 1.55 }}>Deal tape unavailable: no dated tracked deals passed the scope and relevance checks.</div>}
+                    {!noTrackedDeals && sectionStates.dealTape === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-mute)', fontSize: 12, lineHeight: 1.55 }}>Deal tape unavailable: no dated tracked deals passed the scope and relevance checks.</div>}
                     {data.query.geography === 'India' && (data.deals.filings?.length ?? 0) > 0 && <>
                       <ResearchLanePanel title="EXCHANGE FILINGS · LAST 90 DAYS" items={data.deals.filings ?? []} />
                     </>}
@@ -1902,7 +1897,7 @@ function ResultsContent() {
             {/* MARKET CONTEXT PANEL — after chart for data-rich searches */}
             {!data?.classification.lowDataMode && data?.market && (
               <div className="fade-up">
-                <MarketContextPanel data={data.market} isMobile={isMobile} />
+                <MarketContextPanel data={data.market} isMobile={isMobile} fallbackGeography={data.query.geography} />
               </div>
             )}
 
@@ -1925,7 +1920,6 @@ function ResultsContent() {
                   {analysis.length === 0 && thesisLoading && (
                     <section className="results-card results-narrative-card results-longform">
                       <div className="mini-label results-longform-kicker">SECTOR ANALYSIS</div>
-                      <p style={{ margin: '4px 0 12px', fontSize: 10, lineHeight: 1.45, color: 'var(--ink-mute)' }}>(est.) marks an approximate numeric estimate or a figure derived by Premia; it is not a reported source value.</p>
                       <div className="mono" style={{ fontSize: 11, letterSpacing: '.14em', color: 'var(--ink-mute)' }}>WRITING THE ANALYSIS…</div>
                       <SkeletonNarrative />
                     </section>
@@ -1933,7 +1927,7 @@ function ResultsContent() {
                   {analysis.length > 0 && (
                     <section className="results-card results-narrative-card results-longform">
                       <div className="mini-label results-longform-kicker">SECTOR ANALYSIS</div>
-                      <p style={{ margin: '4px 0 12px', fontSize: 10, lineHeight: 1.45, color: 'var(--ink-mute)' }}>(est.) marks an approximate numeric estimate or a figure derived by Premia; it is not a reported source value.</p>
+                      {data.narrative.fullAnalysis.includes('(est.)') && <p style={{ margin: '4px 0 12px', fontSize: 10, lineHeight: 1.45, color: 'var(--ink-mute)' }}>(est.) marks an approximate numeric estimate or a figure derived by Premia; it is not a reported source value.</p>}
                       <div
                         onMouseOver={event => {
                           const cite = (event.target as HTMLElement).closest<HTMLElement>('[data-cite]')
@@ -1982,7 +1976,7 @@ function ResultsContent() {
             ) : null}
 
             {/* EVIDENCE */}
-            {data ? (
+            {data && !noTrackedDeals ? (
               <div className="fade-up">
                 <section className="results-recent-evidence">
                   <div className="mono" style={{ fontSize: 10, letterSpacing: '.18em', color: 'var(--ink-mute)', marginBottom: 4 }}>WHAT&apos;S DRIVING THE SIGNAL</div>
@@ -2019,7 +2013,7 @@ function ResultsContent() {
                   )}
                 </section>
               </div>
-            ) : loading ? (
+            ) : !data && loading ? (
               <SkeletonEvidence />
             ) : null}
 

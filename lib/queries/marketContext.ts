@@ -5,6 +5,7 @@ import { getMarketResearch, type MarketResearch } from '../tavilyResearch'
 
 export type MarketContextField = {
   value: number | null
+  source_title?: string | null
   source_name: string | null
   source_url: string | null
   geography_scope?: string | null
@@ -169,6 +170,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
     cagr: {
       value:       bestCAGR?.value       ?? null,
       period:      bestCAGR?.period      ?? null,
+      source_title: bestCAGR?.source_title ?? null,
       source_name: bestCAGR?.source_name ?? null,
       source_url:  bestCAGR?.source_url  ?? null,
       publication_date: bestCAGR?.source_date ?? null,
@@ -179,6 +181,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
     market_size: {
       value:       bestSize?.value_usd_bn ?? null,
       year:        bestSize?.year         ?? null,
+      source_title: bestSize?.source_title ?? null,
       source_name: bestSize?.source_name  ?? null,
       source_url:  bestSize?.source_url   ?? null,
       publication_date: bestSize?.source_date ?? null,
@@ -189,6 +192,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
     ev_revenue: {
       value:       val.ev_revenue.value,
       context:     val.ev_revenue.value != null ? 'source-reported multiple' : null,
+      source_title: val.ev_revenue.source_title,
       source_name: val.ev_revenue.source_name,
       source_url:  val.ev_revenue.source_url,
       geography_scope: val.ev_revenue.geography_scope,
@@ -199,6 +203,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
     ev_ebitda: {
       value:       val.ev_ebitda.value,
       context:     val.ev_ebitda.value != null ? 'source-reported multiple' : null,
+      source_title: val.ev_ebitda.source_title,
       source_name: val.ev_ebitda.source_name,
       source_url:  val.ev_ebitda.source_url,
       geography_scope: val.ev_ebitda.geography_scope,
@@ -226,7 +231,11 @@ export async function getMarketContext(
     const cached = await checkCache(cacheKey, geography)
     if (cached) {
       await logQuery(cacheKey, geography, true, cached.result)
-      return cached.result
+      const withTitles = { ...cached.result }
+      for (const field of [withTitles.market_size, withTitles.cagr, withTitles.ev_revenue, withTitles.ev_ebitda]) {
+        if (!field.source_title && field.source_url) field.source_title = withTitles.research_sources?.find(source => source.url === field.source_url)?.title ?? null
+      }
+      return withTitles
     }
 
     // Tavily retrieves, Gemini synthesises

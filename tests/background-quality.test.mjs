@@ -27,6 +27,14 @@ test('fragmented or uncited market snapshot sentences are flagged and removed by
   assert.match(final, /General context: Demand is fueled by digital transformation\./)
 })
 
+test('fragment validator catches U.S. and bare abbreviation endings plus cut-off source lead', () => {
+  const draft = `## Market snapshot\nCoverage is concentrated in the U.S.\nThis approach is common in Inc.\nSources estimate total market activity.`
+  const violations = validateBackgroundBriefing(draft)
+  assert.equal(violations.filter(item => item.type === 'sentence_fragment').length, 3)
+  const final = finalizeBackgroundBriefing(draft)
+  assert.doesNotMatch(final, /Coverage is concentrated|This approach is common|Sources estimate total/)
+})
+
 test('cited descriptive overview survives while uncited names and digits do not', () => {
   const allowed = `## Market snapshot\nGeneral context: Demand is driven by operational efficiency and workflow integration.\nA report describes 18% growth in Acme Systems in 2025 [1].`
   const result = finalizeBackgroundBriefing(allowed)
@@ -47,8 +55,8 @@ test('who-active and valuation claims require evidence; thin So what gets an exp
   assert.match(final, /Typical participants include specialist vendors, distribution partners, and financial sponsors\./)
   assert.match(final, /Current named participants could not be established comprehensively from available sources\./)
   assert.doesNotMatch(final, /trade at 10x revenue/)
-  assert.match(final, /Revenue durability, retention, margin profile, and capital needs shape the economics\./)
-  assert.match(final, /No sourced valuation multiples available for this sector and geography\./)
+  assert.doesNotMatch(final, /Revenue durability, retention, margin profile/)
+  assert.equal((final.match(/No sourced valuation multiples available for this sector and geography\./g) ?? []).length, 1)
   assert.match(final, /## General diligence checklist \(not derived from tracked data\)/)
 })
 
@@ -72,7 +80,7 @@ test('zero-deal checklist contains no reference to tracked transactions', () => 
   assert.match(checklist, /revenue quality, customer retention, customer concentration, and contract terms/i)
   assert.doesNotMatch(checklist, /tracked transaction/i)
   assert.match(text, /General context: Depending on the value chain, the ecosystem can include scaled operators/)
-  assert.match(text, /Economics are commonly assessed through revenue quality, growth durability, margins/)
+  assert.match(text, /No sourced valuation multiples available for this sector and geography\./)
 })
 
 test('missing sector overview uses one neutral message without echoing sector or geography', () => {
