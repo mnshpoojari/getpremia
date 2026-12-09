@@ -38,7 +38,7 @@ Basis: 2 tracked deals in the 12-month window plus supplied sources.`
   assert.doesNotMatch(response.thesis, /emerging trend|momentum|consolidation/i)
 })
 
-test('unknown-sector writer failure shows only the retry message when no sourced figures exist', async () => {
+test('writer retry failure renders deterministic sections, count-safe checklist and a research-unavailable notice', async () => {
   const calls = []
   const params = {
     sector: 'Specialty Materials', geography: 'Kenya', signalTier: 'insufficient', count90d: 0, count365d: 0,
@@ -52,5 +52,10 @@ test('unknown-sector writer failure shows only the retry message when no sourced
   assert.equal(calls.length, 2) // writer and one fast-model retry
   assert.deepEqual(calls.map(call => call.model), ['stubbed-gemini', 'stubbed-fast'])
   assert.ok(calls.every(call => call.options.googleSearch === true))
-  assert.equal(result.thesis, 'Briefing unavailable, please retry.')
+  assert.match(result.thesis, /## Market snapshot\n+Live background research was unavailable for this request\. Retry to load sourced context\./)
+  assert.match(result.thesis, /## Who is active\n+Named active participants could not be sourced from current sources\./)
+  assert.match(result.thesis, /## Valuation and economics\n+No sourced valuation multiples available for this sector and geography\./)
+  assert.match(result.thesis, /## What the deal tape says\n+0 deals in the last 90 days and 0 deals in the last 12 months were tracked for this query\./)
+  assert.match(result.thesis, /## General diligence checklist \(not derived from tracked data\)\n+Assess revenue quality, customer retention, customer concentration, and contract terms/)
+  assert.doesNotMatch(result.thesis, /Briefing unavailable, please retry\./)
 })

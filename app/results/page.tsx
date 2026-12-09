@@ -148,7 +148,7 @@ type ThesisSource = { n: number; id: string; type: string; source: string | null
 // Turns numbered markers like [2] into small superscript links to the matching source.
 function renderWithCitations(text: string, keyPrefix: string, sources: ThesisSource[]): ReactNode[] {
   return text.split(/(\[\d{1,2}\]|\(est\.\))/g).map((part, i) => {
-    if (part === '(est.)') return <span key={`${keyPrefix}-est${i}`} title="Approximate background estimate" style={{ color: 'var(--ink-mute)', fontSize: '.9em' }}>(est.)</span>
+    if (part === '(est.)') return <span key={`${keyPrefix}-est${i}`} title="Approximate numeric figure estimated from general knowledge or derived by Premia; not a reported source value." style={{ color: 'var(--ink-mute)', fontSize: '.9em' }}>(est.)</span>
     const m = part.match(/^\[(\d{1,2})\]$/)
     const src = m ? sources.find(s => s.n === Number(m[1])) : undefined
     if (!src) return <span key={`${keyPrefix}-t${i}`}>{part}</span>
@@ -1369,6 +1369,19 @@ function ResultsContent() {
   )
   const canShareAnalysis = assessment?.showRawVerdict !== false
   const sourceCount = data?.counts.sourceCount ?? data?.counts.mediaSources ?? 0
+  const dealTrackingSourceCount = data?.coverage.dealPublisherCount ?? 0
+  const primerBackgroundSources = data?.context.sources ?? []
+  const analysisBackgroundSources = (data?.narrative.fullAnalysisSources ?? []).filter(source => source.type !== 'deal_fact' && source.type !== 'headline_only')
+  const backgroundAnalysisSourceCount = new Set(analysisBackgroundSources.map(source => source.url || `${source.source ?? ''}:${source.text}`)).size
+  const backgroundSourceCount = new Set([
+    ...primerBackgroundSources.map(source => source.url),
+    ...analysisBackgroundSources.map(source => source.url || `${source.source ?? ''}:${source.text}`),
+  ].filter(Boolean)).size
+  const sourcePoolLine = `Deal-tracking sources: ${dealTrackingSourceCount} · Background sources: ${backgroundSourceCount} (primer ${primerBackgroundSources.length}, analysis ${backgroundAnalysisSourceCount})`
+  const noTrackedDeals = Boolean(data && data.counts.core90d === 0 && data.counts.core12m === 0)
+  const zeroDealsDisclosure = data?.query.sector.toLowerCase().includes('b2b saas') && data.query.geography === 'United States'
+    ? "Zero tracked deals reflects Premia's coverage, not market activity. U.S. B2B SaaS is an active market; Premia's tracked sources found no qualifying deals in this window."
+    : `Zero tracked deals reflects Premia's coverage, not market activity. Premia's tracked sources found no qualifying deals for ${data?.query.sector} in ${data?.query.geography} in this window.`
   const policyTimelineCount = data?.context?.timeline.filter(item => item.tier === 'Regional context' && ['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports'].includes(item.tag ?? '')).length ?? 0
   const policyItemsCount = Math.max(data?.deals.policy.length ?? 0, policyTimelineCount)
   const allTrackedCountsZero = Boolean(data && data.counts.core90d === 0 && (data.counts.mediaItems90d ?? 0) === 0 && sourceCount === 0)
@@ -1566,7 +1579,7 @@ function ResultsContent() {
           ) : data ? (
             <div className="fade-up">
               <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-mute)' }}>
-                {data.classification.scopeLabel ?? `Based on ${pluralize(data.counts.core90d, 'tracked deal')} and ${pluralize(data.counts.mediaItems90d ?? 0, 'media mention')} over 90 days`} · {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}
+                {data.classification.scopeLabel ?? `Based on ${pluralize(data.counts.core90d, 'tracked deal')} and ${pluralize(data.counts.mediaItems90d ?? 0, 'media mention')} over 90 days`} · {sourcePoolLine}
               </p>
               <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--ink-mute)' }}>Classified on the last 90 days; chart shows 12 months for context.</p>
               <details className="results-data-receipt">
@@ -1585,8 +1598,16 @@ function ResultsContent() {
                   {data.metrics.expansionDescription && <p className="results-data-receipt-note">Search widened: {data.metrics.expansionDescription}</p>}
                   <div className="results-data-source-groups">
                     <div>
-                      <strong>Deal sources</strong>
+                      <strong>Deal-tracking sources ({dealTrackingSourceCount})</strong>
                       <span>{(data.coverage.dealSourceNames ?? []).join(', ') || 'No deal publisher labels captured'}</span>
+                    </div>
+                    <div>
+                      <strong>Background sources (primer {primerBackgroundSources.length})</strong>
+                      <span>{primerBackgroundSources.map(source => source.source).filter(Boolean).join(', ') || 'No primer sources captured'}</span>
+                    </div>
+                    <div>
+                      <strong>Background sources (analysis {backgroundAnalysisSourceCount})</strong>
+                      <span>{analysisBackgroundSources.map(source => source.source).filter(Boolean).join(', ') || 'No analysis sources captured'}</span>
                     </div>
                     <div>
                       <strong>Media sources</strong>
@@ -1595,6 +1616,7 @@ function ResultsContent() {
                   </div>
                 </div>
               </details>
+              {noTrackedDeals && <p style={{ margin: '8px 0 0', fontSize: 11, lineHeight: 1.5, color: 'var(--ink-mute)' }}>{zeroDealsDisclosure}</p>}
             </div>
           ) : null}
         </div>
@@ -1651,13 +1673,13 @@ function ResultsContent() {
                   <SectorTimeline context={(data.context)!} />
                 </div>}
                 {allTrackedCountsZero ? <div className="results-card results-coverage-notes" style={{ padding: '12px 16px', fontSize: 12, lineHeight: 1.6, color: 'var(--ink-soft)' }}>
-                  <strong>Coverage notes:</strong> Tracked deals: {data.counts.core90d} · Media: {data.counts.mediaItems90d ?? 0} · Filings: {data.deals.filings?.length ?? 0} · Policy: {policyItemsCount} · Startup trackers: {data.deals.startupTrackers?.length ?? 0}. This reflects tracked coverage, not market activity.
+                  <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked deals in 90 days: {data.counts.core90d} · Media: {data.counts.mediaItems90d ?? 0} · Filings: {data.deals.filings?.length ?? 0} · Policy: {policyItemsCount} · Startup trackers: {data.deals.startupTrackers?.length ?? 0}. {noTrackedDeals ? zeroDealsDisclosure : 'This reflects tracked coverage, not total market activity.'}
                 </div> : <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
                   {[
                     { label: 'Deals · 30d', value: data.counts.core30d, sub: displayVelLabel, color: 'var(--results-terra)' },
                     { label: 'Deals · 90d', value: data.counts.core90d, sub: 'transactions tracked', color: 'var(--results-terra)' },
                     { label: 'Media · 90d', value: data.counts.mediaItems90d ?? 0, sub: 'tracked mentions', color: 'var(--results-lavender)' },
-                    { label: 'Sources', value: sourceCount, sub: 'distinct sources used', color: 'var(--results-sage)' },
+                    { label: 'Deal-tracking sources', value: dealTrackingSourceCount, sub: 'distinct deal publishers', color: 'var(--results-sage)' },
                     { label: 'Signal gap', value: gap == null ? '—' : gap > 0 ? `+${gap}` : String(gap), sub: gap == null ? 'insufficient sample' : gap >= 0 ? 'deals ahead of media' : 'media ahead of deals', color: gap == null ? 'var(--results-muted)' : gap >= 0 ? 'var(--results-midnight)' : 'var(--results-terra)' },
                   ].map((t, i) => (
                     <div key={i} className="results-metric" style={{ padding: isMobile ? '12px 14px' : '14px 18px', '--metric-color': t.color } as CSSProperties}>
@@ -1672,7 +1694,10 @@ function ResultsContent() {
                   ))}
                 </div>}
                 {isThinData && !allTrackedCountsZero && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
-                  <strong>Coverage notes:</strong> Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
+                  <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. {noTrackedDeals ? zeroDealsDisclosure : 'Counts do not represent total market activity.'}
+                </div>}
+                {noTrackedDeals && !isThinData && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
+                  <strong>Coverage notes:</strong> {sourcePoolLine}. {zeroDealsDisclosure}
                 </div>}
                 {data && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
                   Deal direction · {data.counts.core30d === 0 && data.classification.direction === 'Accelerating' ? 'No 30-day deal activity' : data.classification.direction} · {data.classification.strength} evidence
@@ -1760,7 +1785,7 @@ function ResultsContent() {
                       </p>
                       <MiniLineChart data={data.deals.chart} deals={data.deals.tape} />
                       <p style={{ fontSize: 11, color: 'var(--ink-mute)', marginTop: 6, marginBottom: 0 }}>
-                        Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {sourceCount} tracked {sourceCount === 1 ? 'source' : 'sources'}.
+                        Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {dealTrackingSourceCount} deal-tracking {dealTrackingSourceCount === 1 ? 'source' : 'sources'}.
                       </p>
                     </div>}
                     {sectionStates.chart === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
@@ -1896,6 +1921,7 @@ function ResultsContent() {
                   {analysis.length === 0 && thesisLoading && (
                     <section className="results-card results-narrative-card results-longform">
                       <div className="mini-label results-longform-kicker">SECTOR ANALYSIS</div>
+                      <p style={{ margin: '4px 0 12px', fontSize: 10, lineHeight: 1.45, color: 'var(--ink-mute)' }}>(est.) marks an approximate numeric estimate or a figure derived by Premia; it is not a reported source value.</p>
                       <div className="mono" style={{ fontSize: 11, letterSpacing: '.14em', color: 'var(--ink-mute)' }}>WRITING THE ANALYSIS…</div>
                       <SkeletonNarrative />
                     </section>
@@ -1903,6 +1929,7 @@ function ResultsContent() {
                   {analysis.length > 0 && (
                     <section className="results-card results-narrative-card results-longform">
                       <div className="mini-label results-longform-kicker">SECTOR ANALYSIS</div>
+                      <p style={{ margin: '4px 0 12px', fontSize: 10, lineHeight: 1.45, color: 'var(--ink-mute)' }}>(est.) marks an approximate numeric estimate or a figure derived by Premia; it is not a reported source value.</p>
                       <div
                         onMouseOver={event => {
                           const cite = (event.target as HTMLElement).closest<HTMLElement>('[data-cite]')

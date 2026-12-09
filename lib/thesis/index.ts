@@ -6,6 +6,7 @@ import { runThesisPipeline } from './orchestrate'
 import { buildSectorOverviewPrompt, getSectorOverview, validateGeneratedSectorOverview } from './sectorOverview.js'
 import { currentTimer } from './timing'
 import { buildFallbackBriefing, buildSynthesisPrompt } from './synthesisPrompt'
+import { finalizeBackgroundBriefing } from './backgroundQuality.js'
 import { validateNarrativeCounts } from '../analysis/core.js'
 
 export { applySignalSectionGuard }
@@ -209,6 +210,14 @@ export async function generateThesis(params: ThesisParams, opts: { critic?: bool
     validateDealTape,
     deterministicBriefing,
   }) as ThesisResult
+
+  const thinClassification = ['insufficient', 'limited'].includes(String(params.signalTier).toLowerCase()) ||
+    ['Insufficient Data', 'Early signal (limited data)'].includes(String(params.analysisContext?.classification?.direction ?? ''))
+  result.thesis = finalizeBackgroundBriefing(result.thesis, {
+    thin: thinClassification,
+    geography: params.geography,
+    subject: params.sector,
+  })
 
   const timer = currentTimer()
   console.log('[thesis]', JSON.stringify({

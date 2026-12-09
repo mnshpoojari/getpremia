@@ -25,6 +25,20 @@ test('writer prompt keeps the exact niche central and requires a five-part brief
   for (const section of ['Market snapshot', 'Who is active', 'Valuation and economics', 'What the deal tape says', 'So what']) assert.match(prompt, new RegExp(`\\*\\*${section.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\.\\*\\*`))
 })
 
+test('benchmark prompt carries metric-specific scope, date and citation; unverified figures are withheld', () => {
+  const prompt = buildSynthesisPrompt({
+    ...base,
+    backgroundSources: [{ title: 'SaaS market outlook', content: 'Vertical B2B SaaS growth', source: 'Research', url: 'https://example.com/report', date: '2025-10-01' }],
+    marketContext: {
+      market_size: { value: 295, year: 2026, geography_scope: 'United States', segment_scope: 'SaaS (B2B/B2C scope not stated)', scope_match: 'unverified', source_name: 'Research', source_url: 'https://example.com/report', publication_date: '2025-10-01' },
+      cagr: { value: 18, period: '2026-2031', geography_scope: 'United States', segment_scope: 'Vertical B2B SaaS', scope_match: 'narrower', source_name: 'Research', source_url: 'https://example.com/report', publication_date: '2025-10-01' },
+    },
+  })
+  assert.match(prompt, /18 \(Vertical B2B SaaS, United States, 2026-2031, Research, published 2025-10-01, narrower segment only\) \[S1\]/)
+  assert.match(prompt, /not found with verified scope, date, and source/)
+  assert.match(prompt, /Do not describe a narrower-segment figure as applying to the whole sector/)
+})
+
 test('label parser converts five paragraphs and preserves an unparseable draft', () => {
   const draft = `${BRIEFING_LABELS.map(label => `**${label}.** Informative generic prose for this section.`).join('\n\n')}\n\nBasis: supplied evidence.`
   const parsed = parseSynthesisBriefing(draft)

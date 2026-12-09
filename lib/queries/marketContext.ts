@@ -9,6 +9,8 @@ export type MarketContextField = {
   source_url: string | null
   geography_scope?: string | null
   publication_date?: string | null
+  segment_scope?: string | null
+  scope_match?: 'exact' | 'narrower' | 'unverified' | null
 }
 
 export type MarketContextResult = {
@@ -17,6 +19,7 @@ export type MarketContextResult = {
   ev_revenue: MarketContextField & { context: string | null }
   ev_ebitda: MarketContextField & { context: string | null }
   key_insight: string | null
+  key_insight_source?: { source: string; url: string } | null
   research_sources?: { title: string; url: string; source: string; date: string | null; content: string }[]
 }
 
@@ -125,14 +128,17 @@ function bestEstimate<T extends { source_url: string }>(estimates: T[]): T | nul
 // ── Gemini: key insight only ───────────────────────────────────────────────────
 // Source URLs come from Tavily extraction — Gemini only writes key_insight.
 
-async function synthesiseKeyInsight(research: MarketResearch): Promise<string | null> {
-  const snippetBlock = research.raw_snippets.slice(0, 6).join('\n\n')
-  const prompt = `You are a capital markets analyst. Based only on these retrieved market research snippets about the "${research.market_overview.sector}" sector in "${research.market_overview.geography}", write one sharp sentence about the single most important market dynamic a deal professional should know right now.
+async function synthesiseKeyInsight(research: MarketResearch): Promise<{ text: string; source: { source: string; url: string } } | null> {
+  const sources = research.research_sources.filter(source => source.url && source.content).slice(0, 6)
+  if (!sources.length) return null
+  const snippetBlock = sources.map((source, index) => `[S${index + 1}] ${source.source} — ${source.title}: ${source.content}`).join('\n\n')
+  const prompt = `You are a capital markets analyst. Based only on these retrieved market research snippets about the "${research.market_overview.sector}" sector in "${research.market_overview.geography}", write one sharp sentence about a market dynamic a deal professional should know.
 
 Requirements:
-- Specific — name a number, a company, a policy, or a named structural shift
+- Every specific statement must be supported by one supplied snippet and end with that snippet's [S#] citation
+- Do not add a figure, company, policy, date or market activity claim absent from the cited snippet
 - No generic phrases: "significant growth", "driven by adoption", "untapped potential", "robust growth", "substantial expansion"
-- One sentence only. No preamble.
+- One complete sentence only. No preamble.
 
 SNIPPETS:
 ${snippetBlock}
@@ -141,7 +147,10 @@ Return only the sentence.`
 
   try {
     const text = (await callModel(MODELS.translation, prompt, { label: 'synthesis' })).trim().split('\n')[0]
-    return text.length > 20 ? text : null
+    const cited = text.match(/\[S(\d+)\]\s*\.?$/i)
+    const source = cited ? sources[Number(cited[1]) - 1] : null
+    const clean = text.replace(/\s*\[S\d+\]\s*\.?$/i, '').trim()
+    return clean.length > 20 && source ? { text: clean, source: { source: source.source, url: source.url } } : null
   } catch {
     return null
   }
@@ -154,7 +163,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
   const bestSize = bestEstimate(research.growth_signals.market_size_estimates)
   const val      = research.valuation_context
 
-  const key_insight = await synthesiseKeyInsight(research)
+  const keyInsight = await synthesiseKeyInsight(research)
 
   return {
     cagr: {
@@ -162,30 +171,43 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
       period:      bestCAGR?.period      ?? null,
       source_name: bestCAGR?.source_name ?? null,
       source_url:  bestCAGR?.source_url  ?? null,
+      publication_date: bestCAGR?.source_date ?? null,
       geography_scope: bestCAGR?.geography_scope ?? null,
+      segment_scope: bestCAGR?.segment_scope ?? null,
+      scope_match: bestCAGR?.scope_match ?? 'unverified',
     },
     market_size: {
       value:       bestSize?.value_usd_bn ?? null,
       year:        bestSize?.year         ?? null,
       source_name: bestSize?.source_name  ?? null,
       source_url:  bestSize?.source_url   ?? null,
+      publication_date: bestSize?.source_date ?? null,
       geography_scope: bestSize?.geography_scope ?? null,
+      segment_scope: bestSize?.segment_scope ?? null,
+      scope_match: bestSize?.scope_match ?? 'unverified',
     },
     ev_revenue: {
-      value:       val.ev_revenue,
-      context:     val.ev_revenue != null ? 'median of listed peers' : null,
-      source_name: val.source,
-      source_url:  val.source_url,
-      geography_scope: val.geography_scope,
+      value:       val.ev_revenue.value,
+      context:     val.ev_revenue.value != null ? 'source-reported multiple' : null,
+      source_name: val.ev_revenue.source_name,
+      source_url:  val.ev_revenue.source_url,
+      geography_scope: val.ev_revenue.geography_scope,
+      publication_date: val.ev_revenue.source_date,
+      segment_scope: val.ev_revenue.segment_scope,
+      scope_match: val.ev_revenue.scope_match,
     },
     ev_ebitda: {
-      value:       val.ev_ebitda,
-      context:     val.ev_ebitda != null ? 'median of listed peers' : null,
-      source_name: val.source,
-      source_url:  val.source_url,
-      geography_scope: val.geography_scope,
+      value:       val.ev_ebitda.value,
+      context:     val.ev_ebitda.value != null ? 'source-reported multiple' : null,
+      source_name: val.ev_ebitda.source_name,
+      source_url:  val.ev_ebitda.source_url,
+      geography_scope: val.ev_ebitda.geography_scope,
+      publication_date: val.ev_ebitda.source_date,
+      segment_scope: val.ev_ebitda.segment_scope,
+      scope_match: val.ev_ebitda.scope_match,
     },
-    key_insight,
+    key_insight: keyInsight?.text ?? null,
+    key_insight_source: keyInsight?.source ?? null,
     research_sources: research.research_sources,
   }
 }

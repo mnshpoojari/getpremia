@@ -266,13 +266,17 @@ test('critic failure does not stop the pipeline', async () => {
   assert.equal(r.meta.retry_ran, false)
 })
 
-test('writer quota error retries then shows briefing unavailable when both models fail', async () => {
+test('writer quota error retries then renders deterministic sections when both models fail', async () => {
   const { call } = makeCall([new Error('429 Too Many Requests: quota exceeded')])
   const r = await run(call)
   assert.equal(r.meta.quota_error, true)
   assert.equal(r.meta.fallback, true)
   assert.equal(r.meta.fallback_reason, 'writer_retry_empty')
-  assert.equal(r.thesis, 'Briefing unavailable, please retry.')
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /Live background research was unavailable for this request\. Retry to load sourced context\./)
+  assert.match(r.thesis, /## Who is active/)
+  assert.match(r.thesis, /## Valuation and economics/)
+  assert.match(r.thesis, /## What the deal tape says/)
 })
 
 test('an empty section is repaired with deterministic analysis instead of suppressing the thesis', async () => {
@@ -300,19 +304,23 @@ Tracked sources show 8 deals in the last 90 days and 9 deals in the last 12 mont
   assert.equal(r.meta.retry_ran, true)
   assert.ok(['validator_repaired', 'empty_section_repaired'].includes(r.meta.fallback_reason))
   assert.match(r.thesis, /^## Market snapshot/)
-  assert.match(r.thesis, /## What the deal tape says\n\n1 deals in the last 90 days and 2 in the last 12 months/)
+  assert.match(r.thesis, /## What the deal tape says\n\n1 deal in the last 90 days and 2 deals in the last 12 months/)
   assert.match(r.thesis, /## Who is active/)
   assert.match(r.thesis, /## Valuation and economics/)
   assert.match(r.thesis, /## So what/)
   assert.ok(r.thesis.length > 100)
 })
 
-test('no evidence returns the retry message if the writer is empty', async () => {
+test('no evidence keeps deterministic analysis visible if the writer is empty', async () => {
   const { call, calls } = makeCall([])
   const r = await run(call, { entries: [] })
   assert.equal(calls.length, 1)
   assert.equal(r.meta.fallback_reason, 'writer_empty')
-  assert.equal(r.thesis, 'Briefing unavailable, please retry.')
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /Live background research was unavailable for this request\. Retry to load sourced context\./)
+  assert.match(r.thesis, /## Who is active/)
+  assert.match(r.thesis, /## Valuation and economics/)
+  assert.match(r.thesis, /## What the deal tape says/)
 })
 
 test('retry is skipped when too much time has passed', async () => {

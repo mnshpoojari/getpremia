@@ -47,7 +47,7 @@ function MetricCell({
           <SourceLink name={sourceName} url={sourceUrl} publicationDate={publicationDate} />
         </>
       ) : (
-        <div title={missingReason ?? 'No sourced benchmark is available for this metric.'} style={{ fontSize: 24, color: 'var(--results-muted)', lineHeight: 1.05 }}>—</div>
+        <div title={missingReason ?? 'No sourced benchmark is available for this metric.'} style={{ fontSize: 12, color: 'var(--ink-mute)', lineHeight: 1.4 }}>Not sourced</div>
       )}
     </div>
   )
@@ -55,41 +55,37 @@ function MetricCell({
 
 export default function MarketContextPanel({ data, isMobile, prominent = false, fallbackGeography }: Props) {
   const hasValidMultiple = (value: number | null) => value != null && Number.isFinite(value) && value > 0
-  const hasAnyMetric =
-    data.cagr.value != null ||
-    data.market_size.value != null ||
-    hasValidMultiple(data.ev_revenue.value) ||
-    hasValidMultiple(data.ev_ebitda.value)
-
-  if (!hasAnyMetric && !data.key_insight) return null
-
-  const cagrValue = data.cagr.value != null && data.cagr.publication_date
+  const cagrValue = data.cagr.value != null && data.cagr.publication_date && data.cagr.scope_match !== 'unverified'
     ? `${data.cagr.value.toFixed(1)}%`
     : null
 
   const geographyLabel = (scope?: string | null) => scope ?? (fallbackGeography && !['Other', 'Global (no geography specified)'].includes(fallbackGeography) ? `${fallbackGeography} · scope unverified` : 'Scope unverified')
-  const cagrSub = data.cagr.value != null ? `CAGR · ${data.cagr.period ?? 'period unverified'} · ${geographyLabel(data.cagr.geography_scope)}` : null
+  const scopeLabel = (field: { scope_match?: string | null; segment_scope?: string | null }) => field.scope_match === 'narrower'
+    ? `${field.segment_scope ?? 'Narrower segment'} only; not the whole market`
+    : field.scope_match === 'exact' ? (field.segment_scope ?? 'Requested segment') : (field.segment_scope ?? 'Segment scope unverified')
+  const cagrSub = data.cagr.value != null ? `${scopeLabel(data.cagr)} · ${data.cagr.period ?? 'period not stated'} · ${geographyLabel(data.cagr.geography_scope)} · published ${data.cagr.publication_date ?? 'date not sourced'}` : null
 
   const isMarketSizeProjection = data.market_size.year != null && data.market_size.year > new Date().getFullYear()
-  const sizeValue = data.market_size.value != null && (!isMarketSizeProjection || data.market_size.publication_date)
+  const sizeValue = data.market_size.value != null && data.market_size.publication_date && data.market_size.scope_match !== 'unverified' && (!isMarketSizeProjection || data.market_size.publication_date)
     ? `$${data.market_size.value >= 1000
         ? `${(data.market_size.value / 1000).toFixed(1)}T`
         : `${data.market_size.value.toFixed(1)}bn`}`
     : null
 
-  const sizeSub = data.market_size.value != null ? `market size · ${data.market_size.year ?? 'year unverified'} · ${geographyLabel(data.market_size.geography_scope)}` : null
+  const sizeSub = data.market_size.value != null ? `${scopeLabel(data.market_size)} · market year ${data.market_size.year ?? 'not stated'} · ${geographyLabel(data.market_size.geography_scope)} · published ${data.market_size.publication_date ?? 'date not sourced'}` : null
 
-  const evRevValue = hasValidMultiple(data.ev_revenue.value) ? `${data.ev_revenue.value!.toFixed(1)}x` : null
-  const evEbitdaValue = hasValidMultiple(data.ev_ebitda.value) ? `${data.ev_ebitda.value!.toFixed(1)}x` : null
+  const evRevValue = hasValidMultiple(data.ev_revenue.value) && data.ev_revenue.publication_date && data.ev_revenue.scope_match !== 'unverified' ? `${data.ev_revenue.value!.toFixed(1)}x` : null
+  const evEbitdaValue = hasValidMultiple(data.ev_ebitda.value) && data.ev_ebitda.publication_date && data.ev_ebitda.scope_match !== 'unverified' ? `${data.ev_ebitda.value!.toFixed(1)}x` : null
+  const multipleSub = (field: typeof data.ev_revenue) => [field.context, scopeLabel(field), geographyLabel(field.geography_scope), `published ${field.publication_date ?? 'date not sourced'}`].filter(Boolean).join(' · ')
 
   const metrics = [
-    { label: isMarketSizeProjection ? 'PROJECTED MARKET SIZE' : 'MARKET SIZE', value: sizeValue, sub: sizeSub, sourceName: data.market_size.source_name, sourceUrl: data.market_size.source_url, publicationDate: data.market_size.publication_date, missingReason: 'Projection omitted because its source publication date is unavailable.' },
-    { label: 'PROJECTED CAGR', value: cagrValue, sub: cagrSub, sourceName: data.cagr.source_name, sourceUrl: data.cagr.source_url, publicationDate: data.cagr.publication_date, missingReason: 'Forecast omitted because its source publication date is unavailable.' },
-    ...(evRevValue ? [{ label: 'EV / REVENUE', value: evRevValue, sub: [data.ev_revenue.context, geographyLabel(data.ev_revenue.geography_scope)].filter(Boolean).join(' · '), sourceName: data.ev_revenue.source_name, sourceUrl: data.ev_revenue.source_url, publicationDate: null, missingReason: undefined }] : []),
-    ...(evEbitdaValue ? [{ label: 'EV / EBITDA', value: evEbitdaValue, sub: [data.ev_ebitda.context, geographyLabel(data.ev_ebitda.geography_scope)].filter(Boolean).join(' · '), sourceName: data.ev_ebitda.source_name, sourceUrl: data.ev_ebitda.source_url, publicationDate: null, missingReason: undefined }] : []),
+    { label: isMarketSizeProjection ? 'PROJECTED MARKET SIZE' : 'MARKET SIZE', value: sizeValue, sub: sizeSub, sourceName: data.market_size.source_name, sourceUrl: data.market_size.source_url, publicationDate: data.market_size.publication_date, missingReason: 'Not sourced: a dated market size with verified segment scope was not found.' },
+    { label: 'PROJECTED CAGR', value: cagrValue, sub: cagrSub, sourceName: data.cagr.source_name, sourceUrl: data.cagr.source_url, publicationDate: data.cagr.publication_date, missingReason: data.cagr.scope_match === 'narrower' ? `Not sourced for the whole market; the source covers ${data.cagr.segment_scope ?? 'a narrower segment'} only.` : 'Not sourced: a dated CAGR with a matching segment scope was not found.' },
+    { label: 'EV / REVENUE', value: evRevValue, sub: multipleSub(data.ev_revenue), sourceName: data.ev_revenue.source_name, sourceUrl: data.ev_revenue.source_url, publicationDate: data.ev_revenue.publication_date, missingReason: 'Not sourced: no dated EV/Revenue multiple with matching segment scope.' },
+    { label: 'EV / EBITDA', value: evEbitdaValue, sub: multipleSub(data.ev_ebitda), sourceName: data.ev_ebitda.source_name, sourceUrl: data.ev_ebitda.source_url, publicationDate: data.ev_ebitda.publication_date, missingReason: 'Not sourced: no dated EV/EBITDA multiple with matching segment scope.' },
   ]
   const displayMetrics = prominent
-    ? (['PROJECTED MARKET SIZE', 'PROJECTED CAGR', 'EV / EBITDA'] as const).map(label => metrics.find(metric => metric.label === label)
+    ? (['PROJECTED MARKET SIZE', 'PROJECTED CAGR', 'EV / REVENUE', 'EV / EBITDA'] as const).map(label => metrics.find(metric => metric.label === label)
       ?? (label === 'PROJECTED MARKET SIZE' ? metrics.find(metric => metric.label === 'MARKET SIZE') : undefined)
       ?? {
         label, value: null, sub: null, sourceName: null, sourceUrl: null, publicationDate: null, missingReason: undefined,
@@ -113,8 +109,7 @@ export default function MarketContextPanel({ data, isMobile, prominent = false, 
         </a>
       </div>
 
-      {hasAnyMetric && (
-        <div className="results-market-grid" style={{ borderBottom: data.key_insight ? '1px solid var(--results-line)' : 'none' }}>
+      <div className="results-market-grid" style={{ borderBottom: data.key_insight && data.key_insight_source?.url ? '1px solid var(--results-line)' : 'none' }}>
           {displayMetrics.map(m => (
             <MetricCell
               key={m.label}
@@ -127,13 +122,13 @@ export default function MarketContextPanel({ data, isMobile, prominent = false, 
               missingReason={m.missingReason}
             />
           ))}
-        </div>
-      )}
+      </div>
 
-      {data.key_insight && (
+      {data.key_insight && data.key_insight_source?.url && (
         <div style={{ padding: isMobile ? '14px 16px' : '16px 20px', background: 'var(--results-soft-gold)' }}>
           <div className="mono" style={{ fontSize: 10, letterSpacing: '.14em', color: 'var(--results-gold)', marginBottom: 5 }}>RESEARCH CONTEXT</div>
           <p style={{ margin: 0, color: 'var(--results-ink)', fontSize: 13, lineHeight: 1.6 }}>{data.key_insight}</p>
+          <a href={data.key_insight_source.url} target="_blank" rel="noopener noreferrer" className="results-source-link" style={{ display: 'inline-block', marginTop: 7, fontSize: 10 }}>{data.key_insight_source.source} ↗</a>
         </div>
       )}
     </section>

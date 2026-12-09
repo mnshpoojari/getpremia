@@ -5,6 +5,9 @@ import { tavily } from '@tavily/core'
 export type SourcedMetric<T> = T & {
   source_name: string
   source_url: string
+  source_date: string | null
+  segment_scope: string
+  scope_match: 'exact' | 'narrower' | 'unverified'
 }
 
 export type CAGREstimate = SourcedMetric<{
@@ -19,12 +22,19 @@ export type MarketSizeEstimate = SourcedMetric<{
   geography_scope: string
 }>
 
-export type ValuationContext = {
-  ev_revenue: number | null
-  ev_ebitda: number | null
-  source: string | null
+export type ValuationMetric = {
+  value: number | null
+  source_name: string | null
   source_url: string | null
   geography_scope: string | null
+  source_date: string | null
+  segment_scope: string | null
+  scope_match: 'exact' | 'narrower' | 'unverified' | null
+}
+
+export type ValuationContext = {
+  ev_revenue: ValuationMetric
+  ev_ebitda: ValuationMetric
 }
 
 export type MarketCharacteristics = {
@@ -143,6 +153,33 @@ function extractEVMultiple(text: string, type: 'revenue' | 'ebitda'): number | n
     }
   }
   return null
+}
+
+export function metricSegmentScope(text: string, subject: string): { segment_scope: string; scope_match: 'exact' | 'narrower' | 'unverified' } {
+  const normalizedSubject = subject.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  const source = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  if (/\bvertical\s+(?:b2b\s+)?saas\b/.test(source) || /\bvertical\s+b2b\b/.test(source)) {
+    const segment_scope = /\bvertical\s+(?:b2b\s+)?saas\b/.test(source) ? 'Vertical B2B SaaS' : 'Vertical B2B'
+    return { segment_scope, scope_match: normalizedSubject.includes('vertical') && normalizedSubject.includes(segment_scope.toLowerCase()) ? 'exact' : 'narrower' }
+  }
+  if (/\bb2b\s+saas\b/.test(source) || /\bbusiness to business\s+saas\b/.test(source)) {
+    return { segment_scope: 'B2B SaaS', scope_match: normalizedSubject.includes('b2b saas') ? 'exact' : 'narrower' }
+  }
+  if (/\bsaas\b/.test(source)) {
+    return { segment_scope: 'SaaS (B2B/B2C scope not stated)', scope_match: normalizedSubject.includes('saas') && !normalizedSubject.includes('b2b') ? 'exact' : 'unverified' }
+  }
+  const subjectTerms = normalizedSubject.split(/\s+/).filter(term => term.length > 2)
+  if (subjectTerms.length && subjectTerms.every(term => source.includes(term))) return { segment_scope: subject, scope_match: 'exact' }
+  return { segment_scope: 'Segment scope not stated by source', scope_match: 'unverified' }
+}
+
+function metricExcerpt(text: string, value: number, kind: 'cagr' | 'size' | 'revenue' | 'ebitda'): string {
+  const valuePattern = kind === 'cagr' ? new RegExp(`\\b${value}(?:\\.0+)?\\s*%\\s*(?:CAGR|annual growth)?`, 'i')
+    : kind === 'size' ? new RegExp(`(?:USD|US\\$|\\$)?\\s*${value}(?:\\.0+)?\\s*(?:bn|billion|trillion)`, 'i')
+      : new RegExp(`(?:EV\\s*\\/\\s*(?:revenue|sales|EBITDA)[^\\n]{0,30}|${value}(?:\\.0+)?\\s*x[^\\n]{0,25})`, 'i')
+  const match = valuePattern.exec(text)
+  if (match) return text.slice(Math.max(0, match.index - 90), Math.min(text.length, match.index + match[0].length + 90))
+  return text.slice(0, 180)
 }
 
 function sourceName(url: string, title: string): string {
@@ -311,11 +348,17 @@ export async function getMarketResearch(
     if (!matchesGeo(text) || explicitGlobalScope(text)) continue
     const extracted = extractCAGR(text)
     if (extracted) {
+      const excerpt = metricExcerpt(text, extracted.value, 'cagr')
+      const scope = metricSegmentScope(excerpt, sec)
+      const geographyVerified = matchesGeo(excerpt)
       cagrEstimates.push({
         ...extracted,
-        geography_scope: geography,
+        geography_scope: geographyVerified ? geography : 'Geography scope not stated',
         source_name: sourceName(r.url, r.title),
         source_url: r.url,
+        source_date: r.publishedDate ?? null,
+        ...scope,
+        scope_match: geographyVerified ? scope.scope_match : 'unverified',
       })
     }
   }
@@ -327,32 +370,45 @@ export async function getMarketResearch(
     if (!matchesGeo(text) || explicitGlobalScope(text)) continue
     const extracted = extractMarketSize(text)
     if (extracted) {
+      const excerpt = metricExcerpt(text, extracted.value_usd_bn, 'size')
+      const scope = metricSegmentScope(excerpt, sec)
+      const geographyVerified = matchesGeo(excerpt)
       sizeEstimates.push({
         ...extracted,
-        geography_scope: geography,
+        geography_scope: geographyVerified ? geography : 'Geography scope not stated',
         source_name: sourceName(r.url, r.title),
         source_url: r.url,
+        source_date: r.publishedDate ?? null,
+        ...scope,
+        scope_match: geographyVerified ? scope.scope_match : 'unverified',
       })
     }
   }
 
   // Extract valuation multiples
-  let ev_revenue: number | null = null
-  let ev_ebitda: number | null = null
-  let valuationSource: string | null = null
-  let valuationSourceUrl: string | null = null
+  const ev_revenue: ValuationMetric = { value: null, source_name: null, source_url: null, geography_scope: null, source_date: null, segment_scope: null, scope_match: null }
+  const ev_ebitda: ValuationMetric = { ...ev_revenue }
+  const setMetric = (metric: ValuationMetric, value: number, r: TavilyResult, excerpt: string) => {
+    const geographyVerified = matchesGeo(excerpt)
+    const segment = metricSegmentScope(excerpt, sec)
+    metric.value = value
+    metric.source_name = sourceName(r.url, r.title)
+    metric.source_url = r.url
+    metric.source_date = r.publishedDate ?? null
+    metric.geography_scope = geographyVerified ? geography : 'Geography scope not stated'
+    metric.segment_scope = segment.segment_scope
+    metric.scope_match = geographyVerified ? segment.scope_match : 'unverified'
+  }
 
   for (const r of valuationResults) {
     const text = r.content + ' ' + r.title
     if (!matchesGeo(text) || explicitGlobalScope(text)) continue
-    ev_revenue = ev_revenue ?? extractEVMultiple(text, 'revenue')
-    ev_ebitda  = ev_ebitda  ?? extractEVMultiple(text, 'ebitda')
-    if ((ev_revenue != null || ev_ebitda != null) && !valuationSource) {
-      valuationSource    = sourceName(r.url, r.title)
-      valuationSourceUrl = r.url
-    }
+    const revenue = extractEVMultiple(text, 'revenue')
+    const ebitda = extractEVMultiple(text, 'ebitda')
+    if (ev_revenue.value == null && revenue != null) setMetric(ev_revenue, revenue, r, metricExcerpt(text, revenue, 'revenue'))
+    if (ev_ebitda.value == null && ebitda != null) setMetric(ev_ebitda, ebitda, r, metricExcerpt(text, ebitda, 'ebitda'))
   }
-  let valuationScope: string | null = (ev_revenue != null || ev_ebitda != null) ? geography : null
+  let valuationScope: string | null = (ev_revenue.value != null || ev_ebitda.value != null) ? geography : null
 
   const globalResults: TavilyResult[] = []
   if (!cagrEstimates.length || !sizeEstimates.length || valuationScope == null) {
@@ -370,20 +426,26 @@ export async function getMarketResearch(
       if (!explicitGlobalScope(text)) continue
       const cagr = extractCAGR(text)
       if (cagr && !cagrEstimates.length) {
+        const scope = metricSegmentScope(metricExcerpt(text, cagr.value, 'cagr'), sec)
         cagrEstimates.push({
           ...cagr,
           geography_scope: 'Global',
           source_name: sourceName(r.url, r.title),
           source_url: r.url,
+          source_date: r.publishedDate ?? null,
+          ...scope,
         })
       }
       const size = extractMarketSize(text)
       if (size && !sizeEstimates.length) {
+        const scope = metricSegmentScope(metricExcerpt(text, size.value_usd_bn, 'size'), sec)
         sizeEstimates.push({
           ...size,
           geography_scope: 'Global',
           source_name: sourceName(r.url, r.title),
           source_url: r.url,
+          source_date: r.publishedDate ?? null,
+          ...scope,
         })
       }
     }
@@ -392,12 +454,18 @@ export async function getMarketResearch(
       if (!explicitGlobalScope(text)) continue
       const revenue = extractEVMultiple(text, 'revenue')
       const ebitda = extractEVMultiple(text, 'ebitda')
-      if (ev_revenue == null) ev_revenue = revenue
-      if (ev_ebitda == null) ev_ebitda = ebitda
-      if ((revenue != null || ebitda != null) && valuationScope == null) {
-        valuationSource = sourceName(r.url, r.title)
-        valuationSourceUrl = r.url
-        valuationScope = 'Global'
+      if (ev_revenue.value == null && revenue != null) setMetric(ev_revenue, revenue, r, metricExcerpt(text, revenue, 'revenue'))
+      if (ev_ebitda.value == null && ebitda != null) setMetric(ev_ebitda, ebitda, r, metricExcerpt(text, ebitda, 'ebitda'))
+      if ((revenue != null || ebitda != null) && valuationScope == null) valuationScope = 'Global'
+      if (valuationScope === 'Global') {
+        if (revenue != null) {
+          ev_revenue.geography_scope = 'Global'
+          ev_revenue.scope_match = metricSegmentScope(metricExcerpt(text, revenue, 'revenue'), sec).scope_match
+        }
+        if (ebitda != null) {
+          ev_ebitda.geography_scope = 'Global'
+          ev_ebitda.scope_match = metricSegmentScope(metricExcerpt(text, ebitda, 'ebitda'), sec).scope_match
+        }
       }
     }
   }
@@ -422,13 +490,7 @@ export async function getMarketResearch(
       market_size_estimates: sizeEstimates,
     },
 
-    valuation_context: {
-      ev_revenue,
-      ev_ebitda,
-      source:     valuationSource,
-      source_url: valuationSourceUrl,
-      geography_scope: valuationScope,
-    },
+    valuation_context: { ev_revenue, ev_ebitda },
 
     market_characteristics: {
       competition_density:  extractCompetitionDensity(characteristicSnippets),

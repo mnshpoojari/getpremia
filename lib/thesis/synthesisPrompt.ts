@@ -15,6 +15,12 @@ type MarketField = {
   source_name?: string | null
   publication_date?: string | null
   source_url?: string | null
+  geography_scope?: string | null
+  segment_scope?: string | null
+  scope_match?: 'exact' | 'narrower' | 'unverified' | null
+  year?: number | null
+  period?: string | null
+  context?: string | null
 } | null | undefined
 type MarketContext = {
   market_size?: MarketField
@@ -54,8 +60,9 @@ const toText = (x: unknown): string => typeof x === 'string'
 
 function field(value: MarketField, sourceNumber: Map<string, number>): string {
   if (!value || value.value == null || value.value === '') return 'not found in supplied market sources'
-  const meta = [value.source_name, value.publication_date].filter(Boolean).join(', ')
   const citation = value.source_url ? sourceNumber.get(value.source_url) : undefined
+  if (!citation || !value.publication_date || value.scope_match === 'unverified') return 'not found with verified scope, date, and source in supplied market sources'
+  const meta = [value.segment_scope, value.geography_scope, value.year ? `market year ${value.year}` : value.period, value.source_name, `published ${value.publication_date}`, value.scope_match === 'narrower' ? 'narrower segment only' : null].filter(Boolean).join(', ')
   return `${value.value}${meta ? ` (${meta})` : ''}${citation ? ` [S${citation}]` : ''}`
 }
 
@@ -102,43 +109,55 @@ ${[p.sectorOverview, primer].filter(Boolean).flat().join('\n') || 'None supplied
 EVIDENCE AND ESTIMATE RULES
 1. Never invent a deal, deal date, buyer, headline, tracked count, or platform classification. These come only from the tracked deal list and Analysis data above. Check that each cited deal concerns the user's exact subject and geography; exclude it if it is off-scope.
 2. Use supplied sources for market structure, named participants, market size, growth and valuation first. Cite them as [S#]; cite tracked deals as [D#]. Each citation number must refer to the correspondingly numbered item above.
-3. Where supplied sources do not cover the market, use well-established general sector knowledge to make the briefing informative. Clearly mark every model-knowledge estimate, figure, range, or specific unsourced claim with "(est.)". Use approximate ranges, not false precision. Do not fabricate a company name; name only participants you are confident operate in this market and mark unsourced participant claims "(est.)".
+3. Where supplied sources do not cover the market, use only non-specific general sector knowledge and label each such sentence "General context:". General context must contain no figures, dates, named organizations, market-share claims, or claims of current activity. Do not use "(est.)" on qualitative sentences.
 4. Use the nearest disclosed proxy when no local benchmark exists. State whether it is a regional, global, or parent-category proxy, and label model-estimated proxy values "(est.)".
 5. A lack of tracked deals is a limit of Premia's observed sample, not proof of no market activity.
 
 OUTPUT FORMAT
 Return exactly five short paragraphs, each beginning with the bold label shown, followed by one final Basis line. Do not add a preamble, bullets, or other headings.
 
-**Market snapshot.** Describe what this specific sector is in this geography, its structure, demand drivers, distribution, and disclosure limits. Include supplied market size and CAGR with [S#] when available; otherwise give a clearly approximate (est.) range when you can support one from general knowledge.
+**Market snapshot.** Describe the sector structure, business models, distribution, and disclosure limits using cited facts or plainly labeled general context. For every market-size or growth figure state geography, segment, year or forecast period, and cite the source. Do not describe a narrower-segment figure as applying to the whole sector; label the true segment.
 
-**Who is active.** Identify notable local participants by role—incumbents, challengers, foreign entrants, buyers or investors. Cite sourced names [S#]. Mark unsourced, well-known participant claims (est.); do not list names you cannot verify from knowledge.
+**Who is active.** List named participants only when the supplied source supports the specific claim. Use one bullet per participant in this exact form: "* Name — Type (VC / PE / strategic / operator); sourced activity: specific deal or fund and date [S#]." Only count a bullet when it names the participant, type, activity, date, and source. If fewer than three such participants are supported, write exactly: "Named active participants could not be sourced from current sources." Never fill space with generic categories or unsourced names.
 
-**Valuation and economics.** Explain revenue models and valuation drivers. Give sourced multiples [S#], or an approximate, clearly scoped (est.) range using the nearest relevant proxy. Say when the proxy is not local.
+**Valuation and economics.** Include this paragraph only when a supplied source reports at least one EV/Revenue or EV/EBITDA multiple with the value, geography, segment, publication date, and citation [S#]. Otherwise write exactly: "No sourced valuation multiples available for this sector and geography." Do not substitute qualitative valuation commentary or estimated multiples.
 
 **What the deal tape says.** State the exact 90-day and 12-month tracked deal counts in plain language, and state that the 90-day directional threshold is ${directionalThreshold} deals. ${thin ? 'Say the sample is too small to establish a trend. Do not claim acceleration, deceleration, consensus, a stage, or consolidation.' : 'Describe only a pattern directly supported by the tracked counts.'} Do not include deal dates, headline figures or other numbers in this paragraph; those could be mistaken for Analysis counts.
 
-**So what.** Give a direct, practical read on what a deal professional should investigate next, framed as a working view where it depends on (est.) knowledge. Do not present unsupported deal-flow claims as fact.
+**So what.** When tracked evidence is thin, offer practical diligence questions without presenting them as findings; the rendered heading will identify this as a general diligence checklist not derived from tracked data. Otherwise tie each conclusion to evidence shown above. Only attach "(est.)" to a numeric estimate derived by the system; never to a qualitative claim.
 
 Basis: ${p.count365d} tracked deals in the 12-month window plus supplied sources and general sector knowledge; model-knowledge estimates are marked (est.).`
 }
 
 export function buildFallbackBriefing(p: SynthesisPromptInput): string {
   const market = p.marketContext
-  const primer = [p.sectorOverview, ...(p.sectorPrimer ?? []).map(toText)].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).slice(0, 3)
   const sourceNumber = new Map(p.backgroundSources.slice(0, 24).map((source, index) => [source.url, index + 1]))
   const cite = (url?: string | null) => url && sourceNumber.has(url) ? ` [S${sourceNumber.get(url)}]` : ''
   const benchmark = [
-    market?.market_size?.value != null ? `Sourced market size: ${field(market.market_size, sourceNumber)}.` : '',
-    market?.cagr?.value != null ? `Sourced CAGR: ${field(market.cagr, sourceNumber)}.` : '',
-  ].filter(Boolean).join(' ')
-  const sourced = p.backgroundSources.slice(0, 3).map(source => `${source.content || source.title}${cite(source.url)}`).filter(Boolean)
-  const tape = `${p.count90d} deals in the last 90 days and ${p.count365d} in the last 12 months were tracked for this query. The 90-day directional threshold is ${p.analysisRules?.MIN_CORE_DEALS_FOR_DIRECTIONAL ?? 2} deals.${p.count90d < THIN_DEAL_SAMPLE ? ' The sample is too small to establish a trend.' : ''}`
+    market?.market_size?.value != null && market.market_size.publication_date && market.market_size.scope_match !== 'unverified' && market.market_size.source_url && sourceNumber.has(market.market_size.source_url)
+      ? `A sourced benchmark reports USD ${market.market_size.value}bn for ${market.market_size.segment_scope ?? 'the stated segment'} in ${market.market_size.geography_scope ?? p.geography}, market year ${market.market_size.year ?? 'not stated'}; published ${market.market_size.publication_date}${cite(market.market_size.source_url)}.` : '',
+    market?.cagr?.value != null && market.cagr.publication_date && market.cagr.scope_match !== 'unverified' && market.cagr.source_url && sourceNumber.has(market.cagr.source_url)
+      ? `A sourced benchmark reports ${market.cagr.value}% CAGR for ${market.cagr.segment_scope ?? 'the stated segment'} in ${market.cagr.geography_scope ?? p.geography} over ${market.cagr.period ?? 'the stated period'}; published ${market.cagr.publication_date}${cite(market.cagr.source_url)}.` : '',
+  ].filter(Boolean)
+  const exactMultiple = (field: NonNullable<MarketContext>['ev_revenue'], label: string) =>
+    field?.value != null && field.publication_date && field.scope_match !== 'unverified' && field.source_url && sourceNumber.has(field.source_url)
+      ? `${label} ${field.value}x for ${field.segment_scope ?? 'the stated segment'} in ${field.geography_scope ?? p.geography}, published ${field.publication_date}${cite(field.source_url)}.` : ''
+  const valuation = [exactMultiple(market?.ev_revenue, 'EV/Revenue'), exactMultiple(market?.ev_ebitda, 'EV/EBITDA')].filter(Boolean)
+  const deal90 = p.count90d === 1 ? 'deal' : 'deals'
+  const deal12m = p.count365d === 1 ? 'deal' : 'deals'
+  const tape = `${p.count90d} ${deal90} in the last 90 days and ${p.count365d} ${deal12m} in the last 12 months were tracked for this query. The 90-day directional threshold is ${p.analysisRules?.MIN_CORE_DEALS_FOR_DIRECTIONAL ?? 2} deals.${p.count90d < THIN_DEAL_SAMPLE ? ' The sample is too small to establish a trend.' : ''}`
+  const overview = p.sectorOverview?.trim()
+    ? `General context: ${p.sectorOverview.trim()}`
+    : 'No sourced sector description available for this query.'
+  const diligenceChecklist = p.count90d === 0 && p.count365d === 0
+    ? 'Assess revenue quality, customer retention, customer concentration, and contract terms before forming a view.'
+    : 'Treat the tracked transactions as a starting sample and verify each disclosed price, revenue basis, and buyer rationale before drawing broader conclusions.'
   return [
-    `**Market snapshot.** ${[...primer, ...sourced, benchmark].filter(Boolean).join(' ').slice(0, 900) || 'No reliable sector-specific overview is available in the supplied evidence.'}`,
-    `**Who is active.** ${sourced.length ? `Supplied research describes these market participants and structures: ${sourced.join(' ').slice(0, 700)}` : `The supplied evidence does not identify local participants in ${p.userInput}; participant names and market shares need confirmation from company filings, local trade sources, and disclosed transactions.`}`,
-    `**Valuation and economics.** ${benchmark || 'No sourced local valuation benchmark was supplied. Compare disclosed transactions and public peers with similar revenue models, growth, margins, and market exposure before using a multiple.'}`,
+    `**Market snapshot.** ${[overview, ...benchmark].filter(Boolean).join(' ')}`,
+    `**Who is active.** Named active participants could not be sourced from current sources.`,
+    `**Valuation and economics.** ${valuation.length ? valuation.join(' ') : 'No sourced valuation multiples available for this sector and geography.'}`,
     `**What the deal tape says.** ${tape}`,
-    `**So what.** Treat this briefing as a starting hypothesis. Verify local operators, disclosed transactions, and comparable-company economics before drawing a market-wide conclusion.`,
+    `**So what.** ${diligenceChecklist}`,
     `Basis: ${p.count365d} tracked deals in the 12-month window plus supplied sources.`,
   ].join('\n\n')
 }

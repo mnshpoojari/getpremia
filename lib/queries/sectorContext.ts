@@ -198,7 +198,7 @@ async function cacheContext(sector: string, geography: string, result: SectorCon
 
 function collectPrimerSources(sector: string, geography: string, market: MarketContextResult | null, newsSources: ContextSource[], query = ''): IdentifiedContextSource[] {
   return [
-    ...primerSources(market, sector, geography).filter(source => source.date && source.url),
+    ...primerSources(market, geography).filter(source => source.date && source.url),
     ...newsSources.filter(source => source.date && source.url && source.content).map(source => ({ ...source, content: source.content ?? '' })),
   ].filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
     .filter(source => isRelevantContextItem(source, sector, geography, query))
@@ -238,13 +238,13 @@ function deterministicPrimer(sector: string, geography: string, market: MarketCo
   const sizeSource = sources.find(source => source.title === 'Market size benchmark')
   if (size?.value != null && sizeSource) sections.push({
     key: 'size_and_growth', title: 'Size and growth',
-    claims: [{ text: `A published benchmark reports a ${sector} market size of USD ${size.value.toFixed(1)}bn for ${size.geography_scope ?? geography} in ${size.year ?? 'its reported year'} (${sizeSource.source}, ${sizeSource.date}).`, sourceIds: [sizeSource.id] }],
+    claims: [{ text: `A published benchmark reports USD ${size.value.toFixed(1)}bn for ${size.segment_scope ?? 'a segment not stated by the source'} in ${size.geography_scope ?? geography}, with market year ${size.year ?? 'not stated'} (${sizeSource.source}, published ${sizeSource.date}).`, sourceIds: [sizeSource.id] }],
   })
   const growth = market?.cagr
   const growthSource = sources.find(source => source.title === 'CAGR benchmark')
   if (growth?.value != null && growthSource) sections.push({
     key: 'short_term_outlook', title: 'Published growth outlook',
-    claims: [{ text: `${growthSource.source} reports a ${growth.value.toFixed(1)}% CAGR for ${sector} in ${growth.geography_scope ?? geography} over ${growth.period ?? 'the stated period'} (${growthSource.date}); this is a market forecast, not tracked deal momentum.`, sourceIds: [growthSource.id] }],
+    claims: [{ text: `${growthSource.source} reports a ${growth.value.toFixed(1)}% CAGR for ${growth.segment_scope ?? 'a segment not stated by the source'} in ${growth.geography_scope ?? geography} over ${growth.period ?? 'the stated period'} (${growthSource.date}); this is a third-party market forecast, not tracked deal momentum.`, sourceIds: [growthSource.id] }],
   })
   const recentClaims = sources.filter(source => source.content?.trim()).slice(0, 4).map(source => {
     const excerpt = String(source.content).replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().slice(0, 280).replace(/[.!?]+$/, '')
@@ -464,10 +464,10 @@ export async function getSectorContext(params: {
   return result
 }
 
-export function primerSources(market: MarketContextResult | null, sector = '', geography = '') {
+export function primerSources(market: MarketContextResult | null, geography = '') {
   const rows = [...(market?.research_sources ?? [])]
-  if (market?.market_size.value != null && market.market_size.source_url) rows.push({ title: 'Market size benchmark', url: market.market_size.source_url, source: market.market_size.source_name ?? hostName(market.market_size.source_url), date: market.market_size.year ? String(market.market_size.year) : null, content: `${sector} market size: ${market.market_size.value} billion USD for ${market.market_size.geography_scope ?? geography ?? 'the stated geography'}` })
-  if (market?.cagr.value != null && market.cagr.source_url) rows.push({ title: 'CAGR benchmark', url: market.cagr.source_url, source: market.cagr.source_name ?? hostName(market.cagr.source_url), date: market.cagr.period ?? null, content: `${sector} CAGR: ${market.cagr.value}% over ${market.cagr.period ?? 'the stated period'} for ${market.cagr.geography_scope ?? geography ?? 'the stated geography'}` })
+  if (market?.market_size.value != null && market.market_size.source_url) rows.push({ title: 'Market size benchmark', url: market.market_size.source_url, source: market.market_size.source_name ?? hostName(market.market_size.source_url), date: market.market_size.publication_date ?? null, content: `${market.market_size.segment_scope ?? 'Segment scope not stated'} market size: ${market.market_size.value} billion USD for ${market.market_size.geography_scope ?? (geography || 'the stated geography')}, market year ${market.market_size.year ?? 'not stated'}` })
+  if (market?.cagr.value != null && market.cagr.source_url) rows.push({ title: 'CAGR benchmark', url: market.cagr.source_url, source: market.cagr.source_name ?? hostName(market.cagr.source_url), date: market.cagr.publication_date ?? null, content: `${market.cagr.segment_scope ?? 'Segment scope not stated'} CAGR: ${market.cagr.value}% over ${market.cagr.period ?? 'the stated period'} for ${market.cagr.geography_scope ?? (geography || 'the stated geography')}` })
   return rows.filter(source => source.date && source.url).map((source, index) => ({ id: index + 1, ...source, date: source.date as string }))
 }
 
@@ -477,7 +477,7 @@ export function fallbackSectorContext(params: {
   market: MarketContextResult | null
   trackedDeals: { title: string; url: string; published_date: string; source: string }[]
 }): SectorContext {
-  const sources = primerSources(params.market, params.sector, params.geography)
+  const sources = primerSources(params.market, params.geography)
     .filter(source => source.date && /\b20\d{2}(?:\s*[-–]\s*20\d{2})?\b/.test(source.date) && source.url)
     .filter((source, index, all) => all.findIndex(candidate => candidate.url === source.url) === index)
     .slice(0, 18)
@@ -487,13 +487,13 @@ export function fallbackSectorContext(params: {
   const sizeSource = sources.find(source => source.title === 'Market size benchmark')
   if (size?.value != null && sizeSource) sections.push({
     key: 'size_and_growth', title: 'Size and growth',
-    claims: [{ text: `A published benchmark reports a USD ${size.value.toFixed(1)}bn market size for ${size.geography_scope ?? params.geography} in ${size.year ?? 'the stated period'}.`, sourceIds: [sizeSource.id] }],
+    claims: [{ text: `A published benchmark reports USD ${size.value.toFixed(1)}bn for ${size.segment_scope ?? 'a segment not stated by the source'} in ${size.geography_scope ?? params.geography}, with market year ${size.year ?? 'not stated'}.`, sourceIds: [sizeSource.id] }],
   })
   const cagr = params.market?.cagr
   const cagrSource = sources.find(source => source.title === 'CAGR benchmark')
   if (cagr?.value != null && cagrSource && cagr.period && /\b20\d{2}(?:\s*[-–]\s*20\d{2})?\b/.test(cagr.period)) sections.push({
     key: 'short_term_outlook', title: 'Published growth outlook',
-    claims: [{ text: `A research source projects ${cagr.value.toFixed(1)}% CAGR for ${cagr.geography_scope ?? params.geography} over ${cagr.period ?? 'its stated forecast period'}; this is a third-party market forecast, not confirmation of tracked deal momentum.`, sourceIds: [cagrSource.id] }],
+    claims: [{ text: `A research source projects ${cagr.value.toFixed(1)}% CAGR for ${cagr.segment_scope ?? 'a segment not stated by the source'} in ${cagr.geography_scope ?? params.geography} over ${cagr.period ?? 'its stated forecast period'}; this is a third-party market forecast, not confirmation of tracked deal momentum.`, sourceIds: [cagrSource.id] }],
   })
   const now = Date.now() + 24 * 60 * 60 * 1000
   const twoYearsAgo = now - 2 * 365 * 24 * 60 * 60 * 1000
