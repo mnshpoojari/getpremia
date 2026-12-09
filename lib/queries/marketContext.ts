@@ -30,6 +30,12 @@ export type MarketContextResult = {
 
 export type BenchmarkCandidate = { metric_type: 'market_size'|'cagr'|'ev_revenue'|'ev_ebitda'; value: number; unit: string; stated_geography: string|null; stated_segment: string|null; stated_year: number|null; publication_date: string|null; source_title: string; url: string; accepted: boolean; rejection_reason: string|null }
 
+function publicMarketContext(result: MarketContextResult): MarketContextResult {
+  const publicResult = { ...result }
+  delete publicResult.candidates
+  return publicResult
+}
+
 // ── Supabase helpers ───────────────────────────────────────────────────────────
 
 const SUPABASE_URL = process.env.SUPABASE_URL!
@@ -282,7 +288,7 @@ export async function getMarketContext(
       refreshField(withTitles.ev_revenue, 'ev_revenue')
       refreshField(withTitles.ev_ebitda, 'ev_ebitda')
       await upsertCache(cacheKey, geography, withTitles)
-      return withTitles
+      return publicMarketContext(withTitles)
     }
 
     // Tavily retrieves, Gemini synthesises
@@ -321,7 +327,7 @@ export async function getMarketContext(
       ])
     }
 
-    return result
+    return result ? publicMarketContext(result) : null
   } catch {
     return null
   }

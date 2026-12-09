@@ -44,6 +44,10 @@ test('geography inference from source title is labeled and candidates are persis
   assert.match(research, /inferred_source_title/)
   assert.match(context, /result\.candidates = c/)
   assert.match(context, /upsertCache\(cacheKey, geography, result\)/)
+  assert.match(context, /delete publicResult\.candidates/)
+  const debugRoute = await (await import('node:fs/promises')).readFile(new URL('../app/api/debug/benchmarks/route.ts', import.meta.url), 'utf8')
+  assert.match(debugRoute, /getCachedMarketContextDebug/)
+  assert.match(debugRoute, /Bearer \$\{token\}/)
 })
 
 test('market context displays market size irrespective of unverified segment but labels its scope', async () => {
