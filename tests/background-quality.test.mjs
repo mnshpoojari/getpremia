@@ -7,7 +7,7 @@ import { metricSegmentScope } from '../lib/tavilyResearch.ts'
 
 test('benchmark scope distinguishes a narrower proxy from an unverified whole-sector match', () => {
   assert.deepEqual(metricSegmentScope('US SaaS Market: Vertical B2B leads at 18% CAGR', 'B2B SaaS'), {
-    segment_scope: 'Vertical B2B', scope_match: 'narrower',
+    segment_scope: 'Vertical B2B SaaS', scope_match: 'narrower',
   })
   assert.deepEqual(metricSegmentScope('B2B SaaS market expected to grow at 12% CAGR', 'B2B SaaS'), {
     segment_scope: 'B2B SaaS', scope_match: 'exact',

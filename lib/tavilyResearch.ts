@@ -226,7 +226,7 @@ export function metricSegmentScope(text: string, subject: string): { segment_sco
   const normalizedSubject = subject.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   const source = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   if (/\bvertical\s+(?:b2b\s+)?saas\b/.test(source) || /\bvertical\s+b2b\b/.test(source)) {
-    const segment_scope = /\bvertical\s+(?:b2b\s+)?saas\b/.test(source) ? 'Vertical B2B SaaS' : 'Vertical B2B'
+    const segment_scope = /\bvertical\s+(?:b2b\s+)?saas\b/.test(source) || normalizedSubject.includes('saas') ? 'Vertical B2B SaaS' : 'Vertical B2B'
     return { segment_scope, scope_match: normalizedSubject.includes('vertical') && normalizedSubject.includes(segment_scope.toLowerCase()) ? 'exact' : 'narrower' }
   }
   if (/\bb2b\s+saas\b/.test(source) || /\bbusiness to business\s+saas\b/.test(source)) {

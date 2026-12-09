@@ -137,9 +137,16 @@ function credibilityScore(url: string): number {
   return idx === -1 ? CREDIBILITY_ORDER.length : idx
 }
 
-function bestEstimate<T extends { source_url: string }>(estimates: T[]): T | null {
+function bestEstimate<T extends { source_url: string; geography_scope?: string; scope_match?: string; year?: number | null }>(estimates: T[], geography: string, preferYear = false): T | null {
   if (estimates.length === 0) return null
-  return [...estimates].sort((a, b) => credibilityScore(a.source_url) - credibilityScore(b.source_url))[0]
+  const scopeScore = (item: T) => item.geography_scope?.toLowerCase() === geography.toLowerCase() ? 0 : item.geography_scope === 'Global' ? 1 : 2
+  return [...estimates].sort((a, b) => {
+    const geo = scopeScore(a) - scopeScore(b)
+    if (geo) return geo
+    if (preferYear && Boolean(a.year) !== Boolean(b.year)) return a.year ? -1 : 1
+    const segment = Number(a.scope_match === 'unverified') - Number(b.scope_match === 'unverified')
+    return segment || credibilityScore(a.source_url) - credibilityScore(b.source_url)
+  })[0]
 }
 
 // ── Gemini: key insight only ───────────────────────────────────────────────────
@@ -176,8 +183,8 @@ Return only the sentence.`
 // ── Assemble final result from extraction layer + Gemini insight ───────────────
 
 async function buildResult(research: MarketResearch): Promise<MarketContextResult | null> {
-  const bestCAGR = bestEstimate(research.growth_signals.cagr_estimates)
-  const bestSize = bestEstimate(research.growth_signals.market_size_estimates)
+  const bestCAGR = bestEstimate(research.growth_signals.cagr_estimates, research.market_overview.geography)
+  const bestSize = bestEstimate(research.growth_signals.market_size_estimates, research.market_overview.geography, true)
   const val      = research.valuation_context
 
   const keyInsight = await synthesiseKeyInsight(research)
@@ -255,6 +262,26 @@ export async function getMarketContext(
       for (const field of [withTitles.market_size, withTitles.cagr, withTitles.ev_revenue, withTitles.ev_ebitda]) {
         if (!field.source_title && field.source_url) field.source_title = withTitles.research_sources?.find(source => source.url === field.source_url)?.title ?? null
       }
+      const candidateFor = (metric: BenchmarkCandidate['metric_type']) => {
+        const accepted = (withTitles.candidates ?? []).filter(candidate => candidate.metric_type === metric && candidate.accepted && candidate.value > 0)
+        return accepted.sort((a, b) => {
+          const geo = Number(a.stated_geography !== geography) - Number(b.stated_geography !== geography)
+          if (geo) return geo
+          if (metric === 'market_size' && Boolean(a.stated_year) !== Boolean(b.stated_year)) return a.stated_year ? -1 : 1
+          return 0
+        })[0]
+      }
+      const refreshField = (field: MarketContextField, metric: BenchmarkCandidate['metric_type']) => {
+        const candidate = candidateFor(metric)
+        if (!candidate) return
+        Object.assign(field, { value: candidate.value, source_title: candidate.source_title || null, source_name: candidate.source_title || null, source_url: candidate.url || null, geography_scope: candidate.stated_geography, segment_scope: candidate.stated_segment, publication_date: candidate.publication_date, scope_match: candidate.stated_segment ? 'narrower' : 'unverified' })
+        if (metric === 'market_size') (field as MarketContextResult['market_size']).year = candidate.stated_year
+      }
+      refreshField(withTitles.market_size, 'market_size')
+      refreshField(withTitles.cagr, 'cagr')
+      refreshField(withTitles.ev_revenue, 'ev_revenue')
+      refreshField(withTitles.ev_ebitda, 'ev_ebitda')
+      await upsertCache(cacheKey, geography, withTitles)
       return withTitles
     }
 
@@ -271,7 +298,7 @@ export async function getMarketContext(
       }
       const sourceFor = (url: string|null) => research.research_sources.find(s => s.url === url)
       for (const x of research.growth_signals.market_size_estimates) add('market_size', x.value_usd_bn, 'USD bn', x.source_title, x.source_url, x.geography_scope, x.segment_scope, x.year, x.source_date)
-      for (const x of research.growth_signals.cagr_estimates) add('cagr', x.value, '%', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date)
+      for (const x of research.growth_signals.cagr_estimates) add('cagr', x.value, '%', x.source_title, x.source_url, x.geography_scope, x.segment_scope, Number(x.period?.match(/\b20\d{2}\b/)?.[0]) || null, x.source_date)
       for (const key of ['ev_revenue','ev_ebitda'] as const) { for (const x of research.valuation_context[`${key}_candidates`]) { const s = sourceFor(x.source_url); add(key, x.value, 'x', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date ?? s?.date ?? null) } }
       result.candidates = c
       const conflictNotes: Record<string, string> = {}
