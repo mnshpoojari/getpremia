@@ -9,6 +9,13 @@ test('primer line removes duplicate topic and publisher attribution', () => {
   )
 })
 
+test('primer line removes a trailing duplicate source label after an entity-decoded claim', () => {
+  assert.equal(
+    cleanPrimerClaimText('According to Forbes (2026-03-25), Revolut: The Fintech’s Blueprint For Success In The United States &nbsp;&nbsp; Forbes.'),
+    'According to Forbes (2026-03-25), Revolut: The Fintech’s Blueprint For Success In The United States',
+  )
+})
+
 test('primer claims dedupe repeated claims even if the attribution repeats', () => {
   const claims = [
     { text: 'According to Example Research, Payments are shifting online.', sourceIds: ['1'] },
