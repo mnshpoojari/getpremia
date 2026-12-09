@@ -15,6 +15,7 @@ import { sourceGroups } from '@/lib/thesis/sourceGroups'
 import type { SectorContext } from '@/lib/queries/sectorContext'
 import { pluralize, resultsSectionState } from '@/lib/analysis/core'
 import { cleanPrimerClaimText, dedupePrimerClaims } from '@/lib/queries/primerText.js'
+import { signalDisplayState } from '@/lib/signalDisplay.js'
 
 function useIsMobile(breakpoint = 700) {
   const [isMobile, setIsMobile] = useState(false)
@@ -109,6 +110,10 @@ function SectorTimeline({ context }: { context: SectorContext }) {
 }
 
 const STATE_META: Record<string, { color: string; bg: string; label: string; blurb: string }> = {
+  'LIMITED COVERAGE': { color: 'var(--results-class-insufficient)', bg: 'var(--results-soft-blue)', label: 'Limited Coverage',
+    blurb: 'Premia’s tracked sources captured few qualifying deals. The sections below separate tracked evidence from background context.' },
+  'TOO EARLY TO CALL': { color: 'var(--results-class-directional)', bg: 'var(--results-paper)', label: 'Too Early to Call',
+    blurb: 'A small number of qualifying deals is below the directional threshold. The sections below separate tracked evidence from background context.' },
   'INSUFFICIENT DATA': { color: 'var(--results-class-insufficient)', bg: 'var(--results-soft-blue)', label: 'Insufficient Data',
     blurb: 'Source coverage is too thin to make a reliable market call yet.' },
   'EARLY SIGNAL (LIMITED DATA)': { color: 'var(--results-class-directional)', bg: 'var(--results-paper)', label: 'Early signal · limited data',
@@ -1345,9 +1350,9 @@ function ResultsContent() {
     if (!data) return
     const note = {
       id: crypto.randomUUID(), text: thesis,
-      state: data.classification.direction === 'Insufficient Data' ? 'INSUFFICIENT DATA'
+      state: signalDisplayState(data.classification.direction, data.counts.core90d, data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL)?.label ?? (data.classification.direction === 'Insufficient Data' ? 'INSUFFICIENT DATA'
         : data.classification.direction === 'Early signal (limited data)' ? 'EARLY SIGNAL'
-          : data.classification.consensus.state,
+          : data.classification.consensus.state),
       x: 20, y: 30,
       tilt: (Math.random() - 0.5) * 6,
       deals30: data.counts.core30d, deals90: data.counts.core90d, media: data.counts.mediaItems90d ?? 0,
@@ -1367,9 +1372,10 @@ function ResultsContent() {
 
   const assessment = data?.classification.assessment
   const direction = data?.classification.direction
-  const displayState = direction === 'Early signal (limited data)' ? 'EARLY SIGNAL (LIMITED DATA)'
+  const signalDisplay = data ? signalDisplayState(direction, data.counts.core90d, data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL) : null
+  const displayState = signalDisplay?.key ?? (direction === 'Early signal (limited data)' ? 'EARLY SIGNAL (LIMITED DATA)'
     : direction === 'Insufficient Data' ? 'INSUFFICIENT DATA'
-      : assessment?.showRawVerdict === false ? assessment.verdict : data?.classification.consensus.state
+      : assessment?.showRawVerdict === false ? assessment.verdict : data?.classification.consensus.state)
   const meta = displayState ? (STATE_META[displayState] ?? STATE_META['QUIET']) : null
   const confColor = !assessment ? 'var(--results-slate)' : assessment.confidence >= 0.8 ? 'var(--results-sage)' : assessment.confidence >= 0.6 ? 'var(--results-gold)' : 'var(--results-slate)'
   const confLabel = assessment?.badge ?? ''
@@ -1550,7 +1556,7 @@ function ResultsContent() {
               <div className="results-print-classification">{meta.label}</div>
               <p className="results-print-meta">{analysisDate && Number.isFinite(analysisDate.getTime()) ? analysisDate.toLocaleDateString() : 'Date unavailable'}</p>
             </div>
-            <p className="results-print-meta">{displayState} · {pluralize(data.counts.core90d ?? data.counts.core90d, 'tracked deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · past 90 days</p>
+            <p className="results-print-meta">{meta.label} · {pluralize(data.counts.core90d ?? data.counts.core90d, 'tracked deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · past 90 days</p>
             <h2>Directional read</h2>
             <p>{data.narrative.premiaRead}</p>
             <h2>Evidence at a glance</h2>
@@ -1649,7 +1655,11 @@ function ResultsContent() {
                     </div>
                     <div className="mini-label results-hero-kicker">Signal classification</div>
                     <h2 className="serif results-hero-title" style={{ fontSize: isMobile ? 30 : 42 }}>{meta.label}</h2>
-                    {isThinData ? (() => {
+                    {displayState === 'LIMITED COVERAGE' ? <div className="results-hero-description">
+                      <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured few qualifying deals for {data.query.sector} in {data.query.geography}. The sections below separate tracked evidence from background context.</p>
+                    </div> : displayState === 'TOO EARLY TO CALL' ? <div className="results-hero-description">
+                      <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured {data.counts.core90d} qualifying {pluralize(data.counts.core90d, 'deal')} for {data.query.sector} in {data.query.geography}, below the directional threshold. The sections below separate tracked evidence from background context.</p>
+                    </div> : isThinData ? (() => {
                       return <div className="results-hero-description">
                         <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}. Deal tracking is thin; the sections below separate tracked evidence from sourced background context.</p>
                       </div>

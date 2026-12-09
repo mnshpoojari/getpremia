@@ -378,6 +378,8 @@ const NOTE_COLORS: Record<string, { bg: string; tape: string }> = {
   'CONSENSUS':    { bg: '#F2E8CC', tape: 'rgba(168,139,76,.5)'  },
   'HYPE':         { bg: '#F4D5C8', tape: 'rgba(184,58,38,.5)'   },
   'QUIET':        { bg: '#E6E1D5', tape: 'rgba(140,126,111,.5)' },
+  'LIMITED COVERAGE': { bg: '#E6E1D5', tape: 'rgba(140,126,111,.5)' },
+  'TOO EARLY TO CALL': { bg: '#E9F4C9', tape: 'rgba(124,181,24,.45)' },
   'ACTIVE':       { bg: '#F2E8CC', tape: 'rgba(168,139,76,.5)'  },
   'ESTABLISHED':  { bg: '#E9F4C9', tape: 'rgba(124,181,24,.45)' },
   'NARRATIVE':    { bg: '#F4D5C8', tape: 'rgba(184,58,38,.5)'   },
