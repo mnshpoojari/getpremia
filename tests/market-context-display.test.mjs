@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards } from '../lib/queries/marketContextDisplay.js'
+import { marketYearLabel, sourceTitleOrDomain, conflictingCandidateNote } from '../lib/queries/marketContextDisplay.js'
 
 const field = {
   value: 295,
@@ -16,10 +17,29 @@ const field = {
 test('market size renders for matching geography and stated market year with title and publication date', () => {
   assert.equal(canDisplayMarketSize(field, 'United States'), true)
   assert.equal(canDisplayMarketSize({ ...field, geography_scope: 'North America' }, 'United States'), true)
-  assert.equal(canDisplayMarketSize({ ...field, year: null }, 'United States'), false)
+  assert.equal(canDisplayMarketSize({ ...field, year: null }, 'United States'), true)
   assert.equal(canDisplayMarketSize({ ...field, publication_date: null }, 'United States'), true)
   assert.equal(canDisplayMarketSize({ ...field, source_title: null }, 'United States'), false)
   assert.equal(marketSizeScopeNote(field), 'Vertical B2B')
+})
+
+test('missing year displays as year not stated', () => assert.equal(marketYearLabel(null), 'year not stated'))
+test('missing multiple title uses its page domain', () => assert.equal(sourceTitleOrDomain(null, 'https://www.example.com/page'), 'example.com'))
+test('candidate disagreement note is generated above three times', () => {
+  const rows = [{metric_type:'market_size',value:10,accepted:true,stated_year:2025,stated_geography:'United States'},{metric_type:'market_size',value:40,accepted:true,stated_year:null,stated_geography:'Global'}]
+  assert.equal(conflictingCandidateNote(rows, 'market_size'), 'Sources disagree; other estimates range from 10 to 40.')
+})
+
+test('geography inference from source title is labeled and candidates are persisted', async () => {
+  const [panel, context, research] = await Promise.all([
+    (await import('node:fs/promises')).readFile(new URL('../components/MarketContextPanel.tsx', import.meta.url), 'utf8'),
+    (await import('node:fs/promises')).readFile(new URL('../lib/queries/marketContext.ts', import.meta.url), 'utf8'),
+    (await import('node:fs/promises')).readFile(new URL('../lib/tavilyResearch.ts', import.meta.url), 'utf8'),
+  ])
+  assert.match(panel, /geography inferred from source title/)
+  assert.match(research, /inferred_source_title/)
+  assert.match(context, /result\.candidates = c/)
+  assert.match(context, /upsertCache\(cacheKey, geography, result\)/)
 })
 
 test('market context displays market size irrespective of unverified segment but labels its scope', async () => {

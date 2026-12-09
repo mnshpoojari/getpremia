@@ -1,7 +1,7 @@
 'use client'
 
 import type { MarketContextResult } from '@/lib/queries/marketContext'
-import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards } from '@/lib/queries/marketContextDisplay'
+import { benchmarkDisplayNote, canDisplayMarketSize, marketSizeScopeNote, selectVisibleBenchmarkCards, marketYearLabel, sourceTitleOrDomain } from '@/lib/queries/marketContextDisplay'
 
 interface Props {
   data: MarketContextResult
@@ -62,11 +62,9 @@ export default function MarketContextPanel({ data, isMobile, prominent = false, 
     ? `${data.cagr.value.toFixed(1)}%`
     : null
 
-  const geographyLabel = (scope?: string | null) => scope ?? (fallbackGeography && !['Other', 'Global (no geography specified)'].includes(fallbackGeography) ? `${fallbackGeography} · scope unverified` : 'Scope unverified')
-  const scopeLabel = (field: { scope_match?: string | null; segment_scope?: string | null }) => field.scope_match === 'narrower'
-    ? `${field.segment_scope ?? 'Narrower segment'} only`
-    : field.scope_match === 'exact' ? (field.segment_scope ?? 'Requested segment') : 'Segment scope not verified'
-  const cagrSub = data.cagr.value != null ? `${scopeLabel(data.cagr)} · ${data.cagr.period ?? 'period not stated'} · ${geographyLabel(data.cagr.geography_scope)} · published ${data.cagr.publication_date ?? 'date not stated'}` : null
+  const geographyLabel = (field: { geography_scope?: string | null; geography_basis?: string | null }) => field.geography_basis === 'inferred_source_title' ? 'geography inferred from source title' : field.geography_scope ?? (fallbackGeography ? `${fallbackGeography} · scope unverified` : 'Scope unverified')
+  const scopeLabel = (field: { scope_match?: string | null; segment_scope?: string | null }) => field.segment_scope ? `${field.segment_scope}${field.scope_match === 'narrower' ? ' only' : ''}` : 'Segment scope not verified'
+  const cagrSub = data.cagr.value != null ? `${scopeLabel(data.cagr)} · ${data.cagr.period ?? 'period not stated'} · ${geographyLabel(data.cagr)} · published ${data.cagr.publication_date ?? 'date not stated'}` : null
 
   const isMarketSizeProjection = data.market_size.year != null && data.market_size.year > new Date().getFullYear()
   const sizeValue = canDisplayMarketSize(data.market_size, fallbackGeography)
@@ -75,21 +73,24 @@ export default function MarketContextPanel({ data, isMobile, prominent = false, 
         : `${data.market_size.value!.toFixed(1)}bn`}`
     : null
 
-  const sizeSub = sizeValue != null ? `${marketSizeScopeNote(data.market_size)} · market year ${data.market_size.year} · ${geographyLabel(data.market_size.geography_scope)} · published ${data.market_size.publication_date ?? 'date not stated'}` : null
+  const sizeSub = sizeValue != null ? `${marketSizeScopeNote(data.market_size)} · ${marketYearLabel(data.market_size.year)} · ${geographyLabel(data.market_size)} · published ${data.market_size.publication_date ?? 'date not stated'}` : null
 
-  const evRevValue = hasValidMultiple(data.ev_revenue.value) && data.ev_revenue.source_title && data.ev_revenue.source_url ? `${data.ev_revenue.value!.toFixed(1)}x` : null
-  const evEbitdaValue = hasValidMultiple(data.ev_ebitda.value) && data.ev_ebitda.source_title && data.ev_ebitda.source_url ? `${data.ev_ebitda.value!.toFixed(1)}x` : null
-  const multipleSub = (field: typeof data.ev_revenue) => [field.context, scopeLabel(field), geographyLabel(field.geography_scope), `published ${field.publication_date ?? 'date not stated'}`].filter(Boolean).join(' · ')
+  const evRevTitle = sourceTitleOrDomain(data.ev_revenue.source_title, data.ev_revenue.source_url)
+  const evEbitdaTitle = sourceTitleOrDomain(data.ev_ebitda.source_title, data.ev_ebitda.source_url)
+  const evRevValue = hasValidMultiple(data.ev_revenue.value) && evRevTitle && data.ev_revenue.source_url && data.ev_revenue.segment_scope ? `${data.ev_revenue.value!.toFixed(1)}x` : null
+  const evEbitdaValue = hasValidMultiple(data.ev_ebitda.value) && evEbitdaTitle && data.ev_ebitda.source_url && data.ev_ebitda.segment_scope ? `${data.ev_ebitda.value!.toFixed(1)}x` : null
+  const multipleSub = (field: typeof data.ev_revenue) => [field.segment_scope, geographyLabel(field), `published ${field.publication_date ?? 'date not stated'}`].filter(Boolean).join(' · ')
 
   const metrics = [
     { label: isMarketSizeProjection ? 'PROJECTED MARKET SIZE' : 'MARKET SIZE', value: sizeValue, sub: sizeSub, sourceName: data.market_size.source_name, sourceTitle: data.market_size.source_title, sourceUrl: data.market_size.source_url, publicationDate: data.market_size.publication_date, missingReason: `${data.searched?.sector ?? 'Sector'} market size ${fallbackGeography ?? 'requested geography'}: ${data.searched?.reasons.market_size ?? 'no qualifying sourced figure found'}.` },
     { label: 'PROJECTED CAGR', value: cagrValue, sub: cagrSub, sourceName: data.cagr.source_name, sourceTitle: data.cagr.source_title, sourceUrl: data.cagr.source_url, publicationDate: data.cagr.publication_date, missingReason: `${data.searched?.sector ?? 'Sector'} market CAGR ${fallbackGeography ?? 'requested geography'}: ${data.searched?.reasons.cagr ?? 'no segment-matched qualified figure found'}.` },
-    { label: 'EV / REVENUE', value: evRevValue, sub: multipleSub(data.ev_revenue), sourceName: data.ev_revenue.source_name, sourceTitle: data.ev_revenue.source_title, sourceUrl: data.ev_revenue.source_url, publicationDate: data.ev_revenue.publication_date, missingReason: `${data.searched?.sector ?? 'Sector'} EV/revenue multiple: ${data.searched?.reasons.ev_revenue ?? 'no qualifying sourced figure found'}.` },
-    { label: 'EV / EBITDA', value: evEbitdaValue, sub: multipleSub(data.ev_ebitda), sourceName: data.ev_ebitda.source_name, sourceTitle: data.ev_ebitda.source_title, sourceUrl: data.ev_ebitda.source_url, publicationDate: data.ev_ebitda.publication_date, missingReason: `${data.searched?.sector ?? 'Sector'} EV/EBITDA multiple: ${data.searched?.reasons.ev_ebitda ?? 'no qualifying sourced figure found'}.` },
+    { label: 'EV / REVENUE', value: evRevValue, sub: multipleSub(data.ev_revenue), sourceName: data.ev_revenue.source_name, sourceTitle: evRevTitle, sourceUrl: data.ev_revenue.source_url, publicationDate: data.ev_revenue.publication_date, missingReason: `${data.searched?.sector ?? 'Sector'} EV/revenue multiple: ${data.searched?.reasons.ev_revenue ?? 'no qualifying sourced figure found'}.` },
+    { label: 'EV / EBITDA', value: evEbitdaValue, sub: multipleSub(data.ev_ebitda), sourceName: data.ev_ebitda.source_name, sourceTitle: evEbitdaTitle, sourceUrl: data.ev_ebitda.source_url, publicationDate: data.ev_ebitda.publication_date, missingReason: `${data.searched?.sector ?? 'Sector'} EV/EBITDA multiple: ${data.searched?.reasons.ev_ebitda ?? 'no qualifying sourced figure found'}.` },
   ]
   const displayMetrics = selectVisibleBenchmarkCards(metrics.map(metric => ({ ...metric, scopeLabel: metric.sub }))) as typeof metrics
   if (!displayMetrics.length) return null
   const displayNote = benchmarkDisplayNote(displayMetrics.length, metrics.length)
+  const conflictNote = Object.values(data.conflict_notes ?? {}).find(Boolean)
 
   return (
     <section className={`paper results-market-context${prominent ? ' results-market-context--prominent' : ''}`} style={{ padding: 0, overflow: 'hidden' }}>
@@ -124,6 +125,7 @@ export default function MarketContextPanel({ data, isMobile, prominent = false, 
       </div>
 
       {displayNote && <div style={{ padding: '0 18px 12px', color: 'var(--ink-mute)', fontSize: 11 }}>{displayNote}</div>}
+      {conflictNote && <div style={{ padding: '0 18px 12px', color: 'var(--ink-mute)', fontSize: 11 }}>{conflictNote}</div>}
 
       {data.key_insight && data.key_insight_source?.url && (
         <div style={{ padding: isMobile ? '14px 16px' : '16px 20px', background: 'var(--results-soft-gold)' }}>

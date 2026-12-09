@@ -9,6 +9,7 @@ export type SourcedMetric<T> = T & {
   source_date: string | null
   segment_scope: string
   scope_match: 'exact' | 'narrower' | 'unverified'
+  geography_basis: 'stated' | 'inferred_source_title' | 'global' | 'wider_region' | null
 }
 
 export type CAGREstimate = SourcedMetric<{
@@ -32,11 +33,14 @@ export type ValuationMetric = {
   source_date: string | null
   segment_scope: string | null
   scope_match: 'exact' | 'narrower' | 'unverified' | null
+  geography_basis: 'stated' | 'inferred_source_title' | 'global' | 'wider_region' | null
 }
 
 export type ValuationContext = {
   ev_revenue: ValuationMetric
   ev_ebitda: ValuationMetric
+  ev_revenue_candidates: ValuationMetric[]
+  ev_ebitda_candidates: ValuationMetric[]
 }
 
 export type MarketCharacteristics = {
@@ -59,6 +63,63 @@ export type MarketResearch = {
   key_insights: string[]
   raw_snippets: string[]
   research_sources: { title: string; url: string; source: string; date: string | null; content: string }[]
+}
+
+function canonicalGeoText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ')
+}
+
+function geographyAliases(geography: string): string[] {
+  const canonical = canonicalGeoText(geography)
+  const aliases: Record<string, string[]> = {
+    'united states': ['united states', 'united states of america', 'usa', 'us', 'american'],
+    'united kingdom': ['united kingdom', 'great britain', 'uk', 'britain', 'british', 'england'],
+    'uae': ['uae', 'united arab emirates', 'emirati'],
+    'southeast asia': ['southeast asia', 'asean'],
+    'middle east': ['middle east', 'mena', 'gcc'],
+    'latin america': ['latin america', 'latam'],
+    'south africa': ['south africa'],
+    'eastern europe': ['eastern europe', 'cee'],
+  }
+  return aliases[canonical] ?? [canonical]
+}
+
+function textNamesGeography(text: string, geography: string): boolean {
+  const source = ` ${canonicalGeoText(text)} `
+  return geographyAliases(geography).some(alias => source.includes(` ${canonicalGeoText(alias)} `))
+}
+
+function widerRegionInSource(text: string, geography: string): string | null {
+  const source = canonicalGeoText(text)
+  const geo = canonicalGeoText(geography)
+  const regionFor: Record<string, string> = {
+    'united states': 'North America', canada: 'North America', mexico: 'North America',
+    'united kingdom': 'Europe', germany: 'Europe', france: 'Europe', italy: 'Europe', spain: 'Europe',
+    india: 'Asia-Pacific', singapore: 'Asia-Pacific', japan: 'Asia-Pacific', australia: 'Asia-Pacific',
+    uae: 'Middle East', 'united arab emirates': 'Middle East', saudi: 'Middle East',
+  }
+  const region = regionFor[geo]
+  return region && source.includes(canonicalGeoText(region)) ? region : null
+}
+
+export function resolveSourceGeography(input: {
+  title: string
+  url: string
+  snippet: string
+  metricExcerpt: string
+  requestedGeography: string
+}): { geography_scope: string; geography_basis: 'stated' | 'inferred_source_title' | 'global' | 'wider_region' } | null {
+  const { title, url, snippet, metricExcerpt, requestedGeography } = input
+  const sourceText = `${title} ${url} ${snippet}`
+  if (/\b(?:global|worldwide|world market)\b/i.test(sourceText)) return { geography_scope: 'Global', geography_basis: 'global' }
+  if (textNamesGeography(metricExcerpt, requestedGeography) || textNamesGeography(snippet, requestedGeography)) {
+    return { geography_scope: requestedGeography, geography_basis: 'stated' }
+  }
+  if (textNamesGeography(`${title} ${url}`, requestedGeography)) {
+    return { geography_scope: requestedGeography, geography_basis: 'inferred_source_title' }
+  }
+  const wider = widerRegionInSource(sourceText, requestedGeography)
+  return wider ? { geography_scope: wider, geography_basis: 'wider_region' } : null
 }
 
 // ── Domain blocklist — common SEO content farm patterns ───────────────────────
@@ -328,49 +389,28 @@ export async function getMarketResearch(
     }
   }
 
-  const geoLower = geo.toLowerCase()
-
-  // Common alternate forms for geographies — Tavily results rarely use the full name
-  const GEO_ALIASES: Record<string, string[]> = {
-    'united states': ['united states', ' us ', 'u.s.', 'usa', 'american'],
-    'united kingdom': ['united kingdom', ' uk ', 'u.k.', 'british', 'england'],
-    'india': ['india', 'indian'],
-    'uae': ['uae', 'united arab emirates', 'emirati'],
-    'germany': ['germany', 'german'],
-    'france': ['france', 'french'],
-    'southeast asia': ['southeast asia', 'sea region', 'asean'],
-    'middle east': ['middle east', 'mena', 'gcc', 'gulf', 'uae', 'dubai', 'abu dhabi', 'emirates', 'saudi', 'qatar', 'kuwait', 'bahrain', 'oman'],
-    'latin america': ['latin america', 'latam'],
-    'south africa': ['south africa', 'southern africa'],
-    'eastern europe': ['eastern europe', 'cee'],
-  }
-  const geoAliases = GEO_ALIASES[geoLower] ?? [geoLower]
-  const matchesGeo = (text: string) => {
-    const t = text.toLowerCase()
-    return geoAliases.some(alias => t.includes(alias))
-  }
-  const explicitGlobalScope = (text: string) => /\b(global|worldwide|world market)\b/i.test(text)
-
   // Extract CAGR estimates — require geography term in the snippet to avoid
   // picking up global market figures that mention the geography incidentally
   const cagrEstimates: CAGREstimate[] = []
   for (const r of [...cagrResults, ...sizeResults]) {
-    const text = r.content + ' ' + r.title
-    if (!matchesGeo(text) || explicitGlobalScope(text)) continue
+    const text = `${r.title} ${r.url} ${r.content}`
     const extracted = extractCAGR(text)
     if (extracted) {
       const excerpt = metricExcerpt(text, extracted.value, 'cagr')
       const scope = metricSegmentScope(excerpt, sec)
-      const geographyVerified = matchesGeo(excerpt)
+      const geography = resolveSourceGeography({ title: r.title, url: r.url, snippet: r.content, metricExcerpt: excerpt, requestedGeography: geo })
+      if (!geography) {
+        cagrEstimates.push({ ...extracted, geography_scope: 'Geography not verified', geography_basis: null, source_title: r.title, source_name: sourceName(r.url, r.title), source_url: r.url, source_date: r.publishedDate ?? null, ...scope, scope_match: 'unverified' })
+        continue
+      }
       cagrEstimates.push({
         ...extracted,
-        geography_scope: geographyVerified ? geography : 'Geography scope not stated',
+        ...geography,
         source_title: r.title,
         source_name: sourceName(r.url, r.title),
         source_url: r.url,
         source_date: r.publishedDate ?? null,
         ...scope,
-        scope_match: geographyVerified ? scope.scope_match : 'unverified',
       })
     }
   }
@@ -378,51 +418,64 @@ export async function getMarketResearch(
   // Extract market size estimates — same geo-relevance guard
   const sizeEstimates: MarketSizeEstimate[] = []
   for (const r of [...sizeResults, ...cagrResults]) {
-    const text = r.content + ' ' + r.title
-    if (!matchesGeo(text) || explicitGlobalScope(text)) continue
+    const text = `${r.title} ${r.url} ${r.content}`
     const extracted = extractMarketSize(text)
     if (extracted) {
       const excerpt = metricExcerpt(text, extracted.value_usd_bn, 'size')
       const scope = metricSegmentScope(excerpt, sec)
-      const geographyVerified = matchesGeo(excerpt)
+      const geography = resolveSourceGeography({ title: r.title, url: r.url, snippet: r.content, metricExcerpt: excerpt, requestedGeography: geo })
+      if (!geography) {
+        sizeEstimates.push({ ...extracted, geography_scope: 'Geography not verified', geography_basis: null, source_title: r.title, source_name: sourceName(r.url, r.title), source_url: r.url, source_date: r.publishedDate ?? null, ...scope, scope_match: 'unverified' })
+        continue
+      }
       sizeEstimates.push({
         ...extracted,
-        geography_scope: geographyVerified ? geography : 'Geography scope not stated',
+        ...geography,
         source_title: r.title,
         source_name: sourceName(r.url, r.title),
         source_url: r.url,
         source_date: r.publishedDate ?? null,
         ...scope,
-        scope_match: geographyVerified ? scope.scope_match : 'unverified',
       })
     }
   }
 
   // Extract valuation multiples
-  const ev_revenue: ValuationMetric = { value: null, source_title: null, source_name: null, source_url: null, geography_scope: null, source_date: null, segment_scope: null, scope_match: null }
+  const ev_revenue_candidates: ValuationMetric[] = []
+  const ev_ebitda_candidates: ValuationMetric[] = []
+  const emptyValuation: ValuationMetric = { value: null, source_title: null, source_name: null, source_url: null, geography_scope: null, source_date: null, segment_scope: null, scope_match: null, geography_basis: null }
+  const ev_revenue: ValuationMetric = { ...emptyValuation }
   const ev_ebitda: ValuationMetric = { ...ev_revenue }
-  const setMetric = (metric: ValuationMetric, value: number, r: TavilyResult, excerpt: string) => {
-    const geographyVerified = matchesGeo(excerpt)
+  const setMetric = (value: number, r: TavilyResult, excerpt: string): ValuationMetric | null => {
+    const geography = resolveSourceGeography({ title: r.title, url: r.url, snippet: r.content, metricExcerpt: excerpt, requestedGeography: geo })
+    if (!geography) {
+      const segment = metricSegmentScope(excerpt, sec)
+      return { value, source_title: r.title || null, source_name: sourceName(r.url, r.title), source_url: r.url || null, source_date: r.publishedDate ?? null, geography_scope: 'Geography not verified', geography_basis: null, segment_scope: segment.segment_scope, scope_match: 'unverified' }
+    }
     const segment = metricSegmentScope(excerpt, sec)
-    metric.value = value
-    metric.source_title = r.title
-    metric.source_name = sourceName(r.url, r.title)
-    metric.source_url = r.url
-    metric.source_date = r.publishedDate ?? null
-    metric.geography_scope = geographyVerified ? geography : 'Geography scope not stated'
-    metric.segment_scope = segment.segment_scope
-    metric.scope_match = geographyVerified ? segment.scope_match : 'unverified'
+    return {
+      value,
+      source_title: r.title || null,
+      source_name: sourceName(r.url, r.title),
+      source_url: r.url || null,
+      source_date: r.publishedDate ?? null,
+      ...geography,
+      segment_scope: segment.segment_scope,
+      scope_match: segment.scope_match,
+    }
   }
 
   for (const r of valuationResults) {
-    const text = r.content + ' ' + r.title
-    if (!matchesGeo(text) || explicitGlobalScope(text)) continue
+    const text = `${r.title} ${r.url} ${r.content}`
     const revenue = extractEVMultiple(text, 'revenue')
     const ebitda = extractEVMultiple(text, 'ebitda')
-    if (ev_revenue.value == null && revenue != null) setMetric(ev_revenue, revenue, r, metricExcerpt(text, revenue, 'revenue'))
-    if (ev_ebitda.value == null && ebitda != null) setMetric(ev_ebitda, ebitda, r, metricExcerpt(text, ebitda, 'ebitda'))
+    if (revenue != null) { const item = setMetric(revenue, r, metricExcerpt(text, revenue, 'revenue')); if (item) ev_revenue_candidates.push(item) }
+    if (ebitda != null) { const item = setMetric(ebitda, r, metricExcerpt(text, ebitda, 'ebitda')); if (item) ev_ebitda_candidates.push(item) }
   }
-  let valuationScope: string | null = (ev_revenue.value != null || ev_ebitda.value != null) ? geography : null
+  const bestValuation = (items: ValuationMetric[]) => [...items].sort((a, b) => Number(a.scope_match === 'unverified') - Number(b.scope_match === 'unverified'))[0] ?? { ...emptyValuation }
+  Object.assign(ev_revenue, bestValuation(ev_revenue_candidates))
+  Object.assign(ev_ebitda, bestValuation(ev_ebitda_candidates))
+  let valuationScope: string | null = [ev_revenue, ev_ebitda].some(metric => metric.value != null && metric.geography_scope === geography) ? geography : null
 
   const globalResults: TavilyResult[] = []
   if (!cagrEstimates.length || !sizeEstimates.length || valuationScope == null) {
@@ -437,13 +490,20 @@ export async function getMarketResearch(
     globalResults.push(...globalGrowth, ...globalValuation)
     for (const r of globalGrowth) {
       const text = `${r.content} ${r.title}`
-      if (!explicitGlobalScope(text)) continue
+      const geography = resolveSourceGeography({ title: r.title, url: r.url, snippet: r.content, metricExcerpt: text.slice(0, 300), requestedGeography: geo })
+      if (!geography) {
+        const cagr = extractCAGR(text)
+        if (cagr && !cagrEstimates.length) cagrEstimates.push({ ...cagr, geography_scope: 'Geography not verified', geography_basis: null, source_title: r.title, source_name: sourceName(r.url, r.title), source_url: r.url, source_date: r.publishedDate ?? null, ...metricSegmentScope(metricExcerpt(text, cagr.value, 'cagr'), sec), scope_match: 'unverified' })
+        const size = extractMarketSize(text)
+        if (size && !sizeEstimates.length) sizeEstimates.push({ ...size, geography_scope: 'Geography not verified', geography_basis: null, source_title: r.title, source_name: sourceName(r.url, r.title), source_url: r.url, source_date: r.publishedDate ?? null, ...metricSegmentScope(metricExcerpt(text, size.value_usd_bn, 'size'), sec), scope_match: 'unverified' })
+        continue
+      }
       const cagr = extractCAGR(text)
       if (cagr && !cagrEstimates.length) {
         const scope = metricSegmentScope(metricExcerpt(text, cagr.value, 'cagr'), sec)
         cagrEstimates.push({
           ...cagr,
-          geography_scope: 'Global',
+          ...geography,
           source_title: r.title,
           source_name: sourceName(r.url, r.title),
           source_url: r.url,
@@ -456,7 +516,7 @@ export async function getMarketResearch(
         const scope = metricSegmentScope(metricExcerpt(text, size.value_usd_bn, 'size'), sec)
         sizeEstimates.push({
           ...size,
-          geography_scope: 'Global',
+          ...geography,
           source_title: r.title,
           source_name: sourceName(r.url, r.title),
           source_url: r.url,
@@ -467,22 +527,15 @@ export async function getMarketResearch(
     }
     for (const r of globalValuation) {
       const text = `${r.content} ${r.title}`
-      if (!explicitGlobalScope(text)) continue
+      const geography = resolveSourceGeography({ title: r.title, url: r.url, snippet: r.content, metricExcerpt: text.slice(0, 300), requestedGeography: geo })
+      if (!geography) continue
       const revenue = extractEVMultiple(text, 'revenue')
       const ebitda = extractEVMultiple(text, 'ebitda')
-      if (ev_revenue.value == null && revenue != null) setMetric(ev_revenue, revenue, r, metricExcerpt(text, revenue, 'revenue'))
-      if (ev_ebitda.value == null && ebitda != null) setMetric(ev_ebitda, ebitda, r, metricExcerpt(text, ebitda, 'ebitda'))
-      if ((revenue != null || ebitda != null) && valuationScope == null) valuationScope = 'Global'
-      if (valuationScope === 'Global') {
-        if (revenue != null) {
-          ev_revenue.geography_scope = 'Global'
-          ev_revenue.scope_match = metricSegmentScope(metricExcerpt(text, revenue, 'revenue'), sec).scope_match
-        }
-        if (ebitda != null) {
-          ev_ebitda.geography_scope = 'Global'
-          ev_ebitda.scope_match = metricSegmentScope(metricExcerpt(text, ebitda, 'ebitda'), sec).scope_match
-        }
-      }
+      if (revenue != null) { const item = setMetric(revenue, r, metricExcerpt(text, revenue, 'revenue')); if (item) ev_revenue_candidates.push(item) }
+      if (ebitda != null) { const item = setMetric(ebitda, r, metricExcerpt(text, ebitda, 'ebitda')); if (item) ev_ebitda_candidates.push(item) }
+      Object.assign(ev_revenue, bestValuation(ev_revenue_candidates))
+      Object.assign(ev_ebitda, bestValuation(ev_ebitda_candidates))
+      if ([ev_revenue, ev_ebitda].some(metric => metric.value != null && metric.geography_scope === 'Global')) valuationScope = 'Global'
     }
   }
 
@@ -506,7 +559,7 @@ export async function getMarketResearch(
       market_size_estimates: sizeEstimates,
     },
 
-    valuation_context: { ev_revenue, ev_ebitda },
+    valuation_context: { ev_revenue, ev_ebitda, ev_revenue_candidates, ev_ebitda_candidates },
 
     market_characteristics: {
       competition_density:  extractCompetitionDensity(characteristicSnippets),

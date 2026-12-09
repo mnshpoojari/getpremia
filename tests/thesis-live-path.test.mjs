@@ -53,7 +53,7 @@ test('writer retry failure renders deterministic sections, count-safe checklist 
   assert.deepEqual(calls.map(call => call.model), ['stubbed-gemini', 'stubbed-fast'])
   assert.ok(calls.every(call => call.options.googleSearch === true))
   assert.match(result.thesis, /## Market snapshot\n+Live background research was unavailable for this request\. Retry to load sourced context\./)
-  assert.match(result.thesis, /## Who is active\n+General context: Depending on the value chain, the ecosystem can include scaled operators/)
+  assert.match(result.thesis, /Current named participants could not be established from the supplied sources\./)
   assert.match(result.thesis, /Current named participants could not be established from the supplied sources\./)
   assert.match(result.thesis, /## Valuation and economics\n+General context: Economics are commonly assessed through revenue quality/)
   assert.match(result.thesis, /No sourced valuation multiples are available for this sector and geography\./)

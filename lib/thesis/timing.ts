@@ -14,10 +14,10 @@ export class StageTimer {
   readonly thinkingTokens: Record<string, number> = {}
   readonly flags: Record<string, unknown> = {}
   private geminiCalls: GeminiCall[] = []
-  private geminiSemaphore = new GeminiSemaphore(3)
+  private static geminiSemaphore = new GeminiSemaphore(3)
 
   async withGeminiSlot<T>(fn: () => Promise<T>): Promise<T> {
-    return this.geminiSemaphore.withSlot(fn)
+    return StageTimer.geminiSemaphore.withSlot(fn)
   }
 
   recordGeminiCall(purpose: string, status: number | string, latencyMs: number) {

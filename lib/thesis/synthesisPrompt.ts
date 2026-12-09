@@ -154,7 +154,7 @@ export function buildFallbackBriefing(p: SynthesisPromptInput): string {
     : 'Treat the tracked transactions as a starting sample and verify each disclosed price, revenue basis, and buyer rationale before drawing broader conclusions.'
   return [
     `**Market snapshot.** ${[overview, ...benchmark].filter(Boolean).join(' ')}`,
-    `**Who is active.** General context: Depending on the value chain, the ecosystem can include scaled operators, specialist vendors, distribution partners, and financial or strategic investors. Current named participants could not be established from the supplied sources.`,
+    `**Who is active.** Current named participants could not be established from the supplied sources.`,
     `**Valuation and economics.** ${valuation.length ? valuation.join(' ') : 'General context: Economics are commonly assessed through revenue quality, growth durability, margins, customer concentration, cash conversion, and capital needs; the relevant drivers depend on the business model. No sourced valuation multiples are available for this sector and geography.'}`,
     `**What the deal tape says.** ${tape}`,
     `**So what.** ${diligenceChecklist}`,

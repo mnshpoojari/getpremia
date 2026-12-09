@@ -79,7 +79,7 @@ test('zero-deal checklist contains no reference to tracked transactions', () => 
   const checklist = text.split('## General diligence checklist (not derived from tracked data)')[1]
   assert.match(checklist, /revenue quality, customer retention, customer concentration, and contract terms/i)
   assert.doesNotMatch(checklist, /tracked transaction/i)
-  assert.match(text, /General context: Depending on the value chain, the ecosystem can include scaled operators/)
+  assert.match(text, /Current named participants could not be established from the supplied sources\./)
   assert.match(text, /No sourced valuation multiples available for this sector and geography\./)
 })
 

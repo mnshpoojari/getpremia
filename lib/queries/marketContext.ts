@@ -12,6 +12,7 @@ export type MarketContextField = {
   publication_date?: string | null
   segment_scope?: string | null
   scope_match?: 'exact' | 'narrower' | 'unverified' | null
+  geography_basis?: 'stated' | 'inferred_source_title' | 'global' | 'wider_region' | null
 }
 
 export type MarketContextResult = {
@@ -24,6 +25,7 @@ export type MarketContextResult = {
   research_sources?: { title: string; url: string; source: string; date: string | null; content: string }[]
   candidates?: BenchmarkCandidate[]
   searched?: { sector: string; geography: string; source_count: number; reasons: Record<string, string> }
+  conflict_notes?: Record<string, string>
 }
 
 export type BenchmarkCandidate = { metric_type: 'market_size'|'cagr'|'ev_revenue'|'ev_ebitda'; value: number; unit: string; stated_geography: string|null; stated_segment: string|null; stated_year: number|null; publication_date: string|null; source_title: string; url: string; accepted: boolean; rejection_reason: string|null }
@@ -191,6 +193,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
       geography_scope: bestCAGR?.geography_scope ?? null,
       segment_scope: bestCAGR?.segment_scope ?? null,
       scope_match: bestCAGR?.scope_match ?? 'unverified',
+      geography_basis: bestCAGR?.geography_basis ?? null,
     },
     market_size: {
       value:       bestSize?.value_usd_bn ?? null,
@@ -202,6 +205,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
       geography_scope: bestSize?.geography_scope ?? null,
       segment_scope: bestSize?.segment_scope ?? null,
       scope_match: bestSize?.scope_match ?? 'unverified',
+      geography_basis: bestSize?.geography_basis ?? null,
     },
     ev_revenue: {
       value:       val.ev_revenue.value,
@@ -213,6 +217,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
       publication_date: val.ev_revenue.source_date,
       segment_scope: val.ev_revenue.segment_scope,
       scope_match: val.ev_revenue.scope_match,
+      geography_basis: val.ev_revenue.geography_basis,
     },
     ev_ebitda: {
       value:       val.ev_ebitda.value,
@@ -224,6 +229,7 @@ async function buildResult(research: MarketResearch): Promise<MarketContextResul
       publication_date: val.ev_ebitda.source_date,
       segment_scope: val.ev_ebitda.segment_scope,
       scope_match: val.ev_ebitda.scope_match,
+      geography_basis: val.ev_ebitda.geography_basis,
     },
     key_insight: keyInsight?.text ?? null,
     key_insight_source: keyInsight?.source ?? null,
@@ -243,7 +249,7 @@ export async function getMarketContext(
   const cacheKey = sector
   try {
     const cached = await checkCache(cacheKey, geography)
-    if (cached) {
+    if (cached && Array.isArray(cached.result.candidates)) {
       await logQuery(cacheKey, geography, true, cached.result)
       const withTitles = { ...cached.result }
       for (const field of [withTitles.market_size, withTitles.cagr, withTitles.ev_revenue, withTitles.ev_ebitda]) {
@@ -258,16 +264,25 @@ export async function getMarketContext(
     if (result) {
       const c: BenchmarkCandidate[] = []
       const add = (metric_type: BenchmarkCandidate['metric_type'], value: number|null, unit: string, title: string|null, url: string|null, geo: string|null, segment: string|null, year: number|null, date: string|null) => {
-        if (value == null || !title || !url) return
+        if (value == null) return
         const exactGeo = String(geo ?? '').toLowerCase() === geography.toLowerCase() || geo === 'Global'
-        const valid = value > 0 && exactGeo
-        c.push({ metric_type, value, unit, stated_geography: geo, stated_segment: segment, stated_year: year, publication_date: date, source_title: title, url, accepted: valid, rejection_reason: valid ? null : value <= 0 ? 'non_positive_value' : 'geography_scope_not_qualified' })
+        const valid = value > 0 && Boolean(title) && Boolean(url) && exactGeo
+        c.push({ metric_type, value, unit, stated_geography: geo, stated_segment: segment, stated_year: year, publication_date: date, source_title: title ?? '', url: url ?? '', accepted: valid, rejection_reason: valid ? null : value <= 0 ? 'non_positive_value' : !title ? 'source_title_missing' : !url ? 'source_url_missing' : 'geography_scope_not_qualified' })
       }
       const sourceFor = (url: string|null) => research.research_sources.find(s => s.url === url)
       for (const x of research.growth_signals.market_size_estimates) add('market_size', x.value_usd_bn, 'USD bn', x.source_title, x.source_url, x.geography_scope, x.segment_scope, x.year, x.source_date)
       for (const x of research.growth_signals.cagr_estimates) add('cagr', x.value, '%', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date)
-      for (const key of ['ev_revenue','ev_ebitda'] as const) { const x = research.valuation_context[key]; const s = sourceFor(x.source_url); add(key, x.value, 'x', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date ?? s?.date ?? null) }
+      for (const key of ['ev_revenue','ev_ebitda'] as const) { for (const x of research.valuation_context[`${key}_candidates`]) { const s = sourceFor(x.source_url); add(key, x.value, 'x', x.source_title, x.source_url, x.geography_scope, x.segment_scope, null, x.source_date ?? s?.date ?? null) } }
       result.candidates = c
+      const conflictNotes: Record<string, string> = {}
+      for (const metric of ['market_size', 'cagr', 'ev_revenue', 'ev_ebitda'] as const) {
+        const accepted = c.filter(candidate => candidate.metric_type === metric && candidate.accepted)
+        if (accepted.length < 2) continue
+        const values = accepted.map(candidate => candidate.value)
+        const min = Math.min(...values), max = Math.max(...values)
+        if (max / min > 3 && accepted.some(candidate => candidate.stated_year != null && candidate.stated_geography === geography)) conflictNotes[metric] = `Sources disagree; other estimates range from ${min} to ${max}.`
+      }
+      result.conflict_notes = conflictNotes
       result.searched = { sector: searchQuery ?? sector, geography, source_count: research.research_sources.length, reasons: Object.fromEntries((['market_size','cagr','ev_revenue','ev_ebitda'] as const).map(k => [k, c.some(x => x.metric_type === k && x.accepted) ? 'qualified candidate found' : `${research.research_sources.length} sources found, none gave a qualified ${geography} figure`])) }
       console.info('[benchmarks-candidates]', JSON.stringify({ sector: cacheKey, geography, candidates: c }))
     }
