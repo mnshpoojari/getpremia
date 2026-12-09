@@ -53,10 +53,13 @@ for (const fixture of fixtures) {
 test('page always invokes thesis after successful analysis; no classification gate remains on the thesis path', async () => {
   const page = await readFile(new URL('../app/results/page.tsx', import.meta.url), 'utf8')
   const route = await readFile(new URL('../app/api/analyse/route.ts', import.meta.url), 'utf8')
+  const thesisRoute = await readFile(new URL('../app/api/thesis/route.ts', import.meta.url), 'utf8')
   assert.match(page, /void loadThesis\(analysis\.narrative\.fullAnalysisInputs\)/)
   assert.match(route, /fullAnalysisInputs:\s*thesisParams/)
   assert.doesNotMatch(page, /if\s*\([^)]*(?:lowDataMode|classification|MIN_CITED_BACKGROUND_SOURCES_FOR_THESIS)[^)]*\)\s*\{?\s*void loadThesis/)
   assert.doesNotMatch(route, /skipThesis|MIN_CITED_BACKGROUND_SOURCES_FOR_THESIS|thesisSynthesisPresentation/)
+  assert.match(page, /const THESIS_REQUEST_TIMEOUT_MS = 55_000/)
+  assert.match(thesisRoute, /export const maxDuration = 60/)
 })
 
 test('deterministic fallback uses plain scope language and lists up to five tracked deals by date', () => {

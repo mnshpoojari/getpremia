@@ -549,7 +549,9 @@ function AnalysisLoadingScreen({ sector, stage, leaving = false }: { sector: str
 // ── Skeleton components ───────────────────────────────────────────────────────
 
 const SH = { background: 'var(--results-skeleton)', borderRadius: 4 } as const
-const THESIS_REQUEST_TIMEOUT_MS = 13_000
+// Leave headroom under the /api/thesis 60s function limit so the browser does
+// not discard a repaired synthesis just before the server returns it.
+const THESIS_REQUEST_TIMEOUT_MS = 55_000
 
 function SkeletonVerdict({ isMobile }: { isMobile: boolean }) {
   return (
