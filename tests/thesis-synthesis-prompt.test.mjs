@@ -22,6 +22,12 @@ test('writer prompt keeps the exact niche central and requires a five-part brief
   assert.match(prompt, /must not replace or broaden the user's subject/)
   assert.match(prompt, /\(est\.\)/)
   assert.doesNotMatch(prompt, /use only supplied sources/i)
+  assert.match(prompt, /substantive sector orientation, not a one-line definition/i)
+  assert.match(prompt, /compact but substantive brief/i)
+  assert.match(prompt, /typical participant archetypes and how they compete or partner/i)
+  assert.match(prompt, /name up to two relevant tracked transactions from the deal list/i)
+  assert.match(prompt, /explanation of the operating metrics that typically drive value/i)
+  assert.match(prompt, /must still teach the reader about the sector if deal evidence is sparse/i)
   for (const section of ['Market snapshot', 'Who is active', 'Valuation and economics', 'What the deal tape says', 'So what']) assert.match(prompt, new RegExp(`\\*\\*${section.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\.\\*\\*`))
 })
 

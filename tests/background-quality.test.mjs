@@ -38,12 +38,16 @@ test('cited descriptive overview survives while uncited names and digits do not'
 })
 
 test('who-active and valuation claims require evidence; thin So what gets an explicit general label', () => {
-  const draft = `## Who is active\nSutter Hill Ventures is a leading investor.\n\n## Valuation and economics\nSaaS companies trade at 10x revenue.\n\n## So what\nPrioritize customer retention diligence.`
+  const draft = `## Who is active\nSutter Hill Ventures is a leading investor.\nGeneral context: Typical participants include specialist vendors, distribution partners, and financial sponsors.\n\n## Valuation and economics\nSaaS companies trade at 10x revenue.\nGeneral context: Revenue durability, retention, margin profile, and capital needs shape the economics.\n\n## So what\nPrioritize customer retention diligence.`
   const violations = validateBackgroundBriefing(draft, { geography: 'United States', subject: 'B2B SaaS' })
   assert.ok(violations.some(item => item.type === 'insufficient_sourced_participants'))
   assert.ok(violations.some(item => item.type === 'missing_sourced_multiple'))
   const final = finalizeBackgroundBriefing(draft, { thin: true })
-  assert.match(final, /Named active participants could not be sourced from current sources\./)
+  assert.doesNotMatch(final, /Sutter Hill Ventures/)
+  assert.match(final, /Typical participants include specialist vendors, distribution partners, and financial sponsors\./)
+  assert.match(final, /Current named participants could not be established comprehensively from available sources\./)
+  assert.doesNotMatch(final, /trade at 10x revenue/)
+  assert.match(final, /Revenue durability, retention, margin profile, and capital needs shape the economics\./)
   assert.match(final, /No sourced valuation multiples available for this sector and geography\./)
   assert.match(final, /## General diligence checklist \(not derived from tracked data\)/)
 })
@@ -67,6 +71,8 @@ test('zero-deal checklist contains no reference to tracked transactions', () => 
   const checklist = text.split('## General diligence checklist (not derived from tracked data)')[1]
   assert.match(checklist, /revenue quality, customer retention, customer concentration, and contract terms/i)
   assert.doesNotMatch(checklist, /tracked transaction/i)
+  assert.match(text, /General context: Depending on the value chain, the ecosystem can include scaled operators/)
+  assert.match(text, /Economics are commonly assessed through revenue quality, growth durability, margins/)
 })
 
 test('missing sector overview uses one neutral message without echoing sector or geography', () => {
