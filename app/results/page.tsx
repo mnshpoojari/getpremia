@@ -16,6 +16,7 @@ import type { SectorContext } from '@/lib/queries/sectorContext'
 import { pluralize, resultsSectionState } from '@/lib/analysis/core'
 import { cleanPrimerClaimText, dedupePrimerClaims } from '@/lib/queries/primerText.js'
 import { signalDisplayState } from '@/lib/signalDisplay.js'
+import SectorContextSection from '@/components/SectorContextSection'
 
 function useIsMobile(breakpoint = 700) {
   const [isMobile, setIsMobile] = useState(false)
@@ -75,21 +76,6 @@ function SectorPrimer({ context, expanded = false }: { context: SectorContext; e
       </ol>
     </details>}
   </details>
-}
-
-function KeyIndicators({ context }: { context: SectorContext }) {
-  if (!context.indicators.length) return null
-  return <section className="results-card" aria-labelledby="key-indicators-title" style={{ padding: '16px 18px' }}>
-    <div className="mini-label">PUBLIC DATA</div>
-    <h2 id="key-indicators-title" className="serif" style={{ fontSize: 19, margin: '4px 0 12px' }}>Key indicators</h2>
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
-      {context.indicators.map(item => <div key={item.label} style={{ padding: 12, border: '1px solid var(--results-line)', borderRadius: 10, minWidth: 0 }}>
-        <div className="mini-label">{item.label}</div>
-        <div className="serif" style={{ fontSize: 20, margin: '5px 0' }}>{item.value}</div>
-        <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 10, color: 'var(--ink-mute)' }}>{item.geography} · {item.source} · {item.year} ↗</a>
-      </div>)}
-    </div>
-  </section>
 }
 
 function SectorTimeline({ context }: { context: SectorContext }) {
@@ -1656,12 +1642,12 @@ function ResultsContent() {
                     <div className="mini-label results-hero-kicker">Signal classification</div>
                     <h2 className="serif results-hero-title" style={{ fontSize: isMobile ? 30 : 42 }}>{meta.label}</h2>
                     {displayState === 'LIMITED COVERAGE' ? <div className="results-hero-description">
-                      <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured few qualifying deals for {data.query.sector} in {data.query.geography}. The sections below separate tracked evidence from background context.</p>
+                      <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured few qualifying deals for {data.query.sector} in {data.query.geography}. The sector context below does not depend on deals.</p>
                     </div> : displayState === 'TOO EARLY TO CALL' ? <div className="results-hero-description">
-                      <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured {data.counts.core90d} qualifying {pluralize(data.counts.core90d, 'deal')} for {data.query.sector} in {data.query.geography}, below the directional threshold. The sections below separate tracked evidence from background context.</p>
+                      <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured {data.counts.core90d} qualifying {pluralize(data.counts.core90d, 'deal')} for {data.query.sector} in {data.query.geography}, below the directional threshold. The sector context below does not depend on deals.</p>
                     </div> : isThinData ? (() => {
                       return <div className="results-hero-description">
-                        <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}. Deal tracking is thin; the sections below separate tracked evidence from sourced background context.</p>
+                        <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}. Deal tracking is thin; the sector context below does not depend on deals.</p>
                       </div>
                     })() : <p className="results-hero-description">{displayState === 'ESTABLISHED' && (data?.classification.tier === 'limited' || data?.classification.tier === 'insufficient') ? 'Activity is limited in our tracked sources, so this classification rests on a thin sample. Opportunity is in differentiation, not discovery.' : meta.blurb}</p>}
                   </div>
@@ -1670,6 +1656,8 @@ function ResultsContent() {
                       {confLabel.toUpperCase()}
                     </span>
                     <div className="results-verdict-confidence">Evidence strength · {confLabel}</div>
+                    <div className="results-deal-meter" aria-label={`Deal evidence: ${data.counts.core90d} of ${data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} deals needed`}><span>{[0,1,2,3].map(i => <i key={i} className={i < Math.min(4, data.counts.core90d) ? 'is-filled' : ''} />)}</span><small>{data.counts.core90d} of {data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} deals needed</small></div>
+                    <div className="results-banner-actions"><button type="button" onClick={() => router.push('/app')}>Widen source set</button><button type="button" className="is-secondary">Set alert for new deals</button></div>
                     {!canShareAnalysis && (
                       <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ink-mute)', fontStyle: 'italic' }}>Coverage-limited; no stage assigned.</div>
                     )}
@@ -1683,12 +1671,9 @@ function ResultsContent() {
                     <MarketContextPanel data={market ?? data.market} isMobile={isMobile} prominent fallbackGeography={data.query.geography} />
                   </div>
                 )}
-                {isThinData && (data.context) && <div className="fade-up" data-state={sectionStates.context} style={{ display: 'grid', gap: 12, marginTop: 12 }}>
-                  <SectorPrimer context={(data.context)!} expanded />
-                  <KeyIndicators context={(data.context)!} />
-                  <SectorTimeline context={(data.context)!} />
-                </div>}
-                {!noTrackedDeals && <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
+                <SectorContextSection sector={data.query.sector} geography={data.query.geography} context={data.context} market={market} />
+                {isThinData && (data.context) && <div className="fade-up" data-state={sectionStates.context} style={{ display: 'grid', gap: 12, marginTop: 12 }}><SectorTimeline context={(data.context)!} /></div>}
+                <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
                   {[
                     { label: 'Deals · 30d', value: data.counts.core30d, sub: displayVelLabel, color: 'var(--results-terra)' },
                     { label: 'Deals · 90d', value: data.counts.core90d, sub: 'transactions tracked', color: 'var(--results-terra)' },
@@ -1706,7 +1691,7 @@ function ResultsContent() {
                       <div style={{ fontSize: 11, marginTop: 2, color: 'var(--ink-mute)' }}>{t.sub}</div>
                     </div>
                   ))}
-                </div>}
+                </div>
                 {isThinData && !noTrackedDeals && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
                   <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
                 </div>}
@@ -1801,7 +1786,6 @@ function ResultsContent() {
                         Hover, focus a chart point, or use the arrow keys to inspect each month. Data from {dealTrackingSourceCount} deal-tracking {dealTrackingSourceCount === 1 ? 'source' : 'sources'}.
                       </p>
                     </div>}
-                    {noTrackedDeals && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>No qualifying tracked deals in this window; the chart, deal tape, and recent transactions &amp; mentions are unavailable.</div>}
                     {!noTrackedDeals && sectionStates.chart === 'insufficient' && <div className="results-card" style={{ padding: '14px 16px', color: 'var(--ink-soft)', fontSize: 12, lineHeight: 1.55 }}>
                       The deal chart is withheld because the 12-month sample has {pluralize(data.counts.core12m, 'tracked deal')}; {data.rules.MIN_DEALS_FOR_CHART} are needed to chart a pattern. Individual tracked deals remain available below when present.
                     </div>}

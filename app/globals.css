@@ -173,6 +173,28 @@ body {
   box-shadow: 0 1px 0 rgba(255,255,255,.75) inset;
 }
 
+.sector-context-section { background: var(--results-paper); border: 1px solid var(--results-line); border-radius: 18px; padding: 22px; display: grid; gap: 16px; }
+.sector-context-heading { display: flex; justify-content: space-between; gap: 18px; align-items: flex-start; }
+.sector-context-heading h2 { margin: 5px 0 4px; font: 400 27px/1.1 Fraunces, Georgia, serif; color: var(--results-ink); }
+.sector-context-heading p { margin: 0; color: var(--results-soft); font-size: 13px; }
+.sector-context-legend { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.sector-context-confidence { display: inline-flex; align-items: center; min-height: 24px; padding: 3px 8px; border-radius: 999px; font: 700 9px var(--font-mono, monospace); letter-spacing: .08em; }
+.sector-context-confidence--sourced { color: #fff; background: #1f5c45; }
+.sector-context-confidence--indicative { color: #174733; background: #dcebe1; border: 1px solid #9cc4aa; }
+.sector-context-confidence--model { color: #174733; background: transparent; border: 1px dashed #5c876d; }
+.sector-context-primer-grid, .sector-context-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.sector-context-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sector-context-primer-card, .sector-context-metric { background: var(--results-surface); border: 1px solid var(--results-line); border-radius: 13px; padding: 15px; min-width: 0; }
+.sector-context-metric--model { border-style: dashed; }
+.sector-context-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sector-context-card-top h3 { margin: 0; font: 400 18px/1.15 Fraunces, Georgia, serif; color: var(--results-ink); }
+.sector-context-primer-card p { margin: 12px 0 14px; color: var(--results-soft); font-size: 13px; line-height: 1.55; }
+.sector-context-metric strong { display: block; margin: 14px 0 5px; color: var(--results-ink); font: 400 29px/1 Fraunces, Georgia, serif; }
+.sector-context-metric > span { display: block; color: var(--results-soft); font-size: 12px; }
+.sector-context-source { color: var(--results-muted); font: 10px/1.4 var(--font-mono, monospace); overflow-wrap: anywhere; }
+.sector-context-basis { border-top: 1px dashed var(--results-line); padding-top: 11px; color: var(--results-soft); font-size: 11px; line-height: 1.5; }
+@media (max-width: 760px) { .sector-context-heading { display: grid; } .sector-context-legend { justify-content: flex-start; } .sector-context-primer-grid, .sector-context-metrics { grid-template-columns: 1fr; } }
+
 .results-page .paper {
   background: var(--results-surface);
   border-color: var(--results-line);
@@ -287,6 +309,14 @@ body {
 .results-page .results-classification-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .results-page .results-evidence-chip { display: inline-block; padding: 6px 11px; border-radius: 999px; background: var(--results-anchor-surface); border: 1px solid; color: var(--results-anchor-text); font-weight: 600; }
 .results-page .results-verdict-confidence { margin-top: 8px; color: var(--results-anchor-muted); font-size: 12px; }
+.results-deal-meter { margin-top: 12px; display: grid; gap: 5px; }
+.results-deal-meter span { display: flex; gap: 4px; justify-content: flex-end; }
+.results-deal-meter i { width: 24px; height: 5px; border-radius: 99px; background: rgba(255,255,255,.28); }
+.results-deal-meter i.is-filled { background: var(--results-highlight-gold); }
+.results-deal-meter small { color: var(--results-anchor-muted); font-size: 10px; }
+.results-banner-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; justify-content: flex-end; }
+.results-banner-actions button { min-height: 44px; border: 1px solid var(--results-highlight-gold); border-radius: 999px; padding: 8px 12px; background: var(--results-highlight-gold); color: var(--results-anchor); font-weight: 700; cursor: pointer; }
+.results-banner-actions button.is-secondary { background: transparent; color: var(--results-anchor-text); border-color: rgba(255,255,255,.4); }
 
 .results-page .results-metrics {
   display: grid;

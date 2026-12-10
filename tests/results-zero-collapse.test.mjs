@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 test('zero-deal results collapse the header, chart/tape/evidence empties, and threshold bars', async () => {
   const page = await readFile(new URL('../app/results/page.tsx', import.meta.url), 'utf8')
   assert.ok(page.includes("noTrackedDeals ? 'No qualifying tracked deals in this window'"))
-  assert.ok(page.includes('chart, deal tape, and recent transactions &amp; mentions are unavailable'))
+  assert.doesNotMatch(page, /chart, deal tape, and recent transactions &amp; mentions are unavailable/)
   assert.ok(page.includes('{data && !noTrackedDeals ? ('))
   assert.match(page, /<details className="results-card" aria-label="What would change this call"/)
   assert.match(page, /!noTrackedDeals && sectionStates\.dealTape === 'insufficient'/)
