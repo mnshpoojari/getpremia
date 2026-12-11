@@ -30,7 +30,7 @@ function useIsMobile(breakpoint = 700) {
 }
 
 interface Analysis {
-  query: { sector: string; geography: string; scope: string; sub_sector: string; original: string; provided_terms: string[] }
+  query: { sector: string; geography: string; scope: string; sub_sector: string; original: string; raw_query: string; provided_terms: string[] }
   evidence: { core90d: number; core180d: number; core12m: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; corePrior90d: number; coreSources: number; itemsPassingRelevance: number }
   counts: { core30d: number; core90d: number; core180d: number; core12m: number; core12mChart: number; widenedSector12m: number; regionalDeals12m: number; regional12m: number; adjacent12m: number; dealSources: number; mediaItems30d: number; mediaItems90d: number; activeMonths: number; sourceCount: number; mediaSources: number; totalItemsTracked: number }
   classification: { direction: string; strength: string; scope: string; widenedCount: number; rule: string; scopeLabel: string; tier: string; lowDataMode: boolean; consensus: { state: string; colour: string; explanation: string }; assessment: { verdict: string; badge: string; confidence: number; displayNote: string | null; showRawVerdict: boolean }; thematicStage: { stage: string; meaning: string } }
@@ -1321,7 +1321,8 @@ function ResultsContent() {
         if (cancelled) return
         const analysis = decodeTextTree(d.analysis) as Analysis
         setData(analysis)
-        fetch(`/api/benchmarks?sector=${encodeURIComponent(analysis.query.sector)}&geo=${encodeURIComponent(analysis.query.geography)}`, { signal: AbortSignal.timeout(45_000) })
+        const benchmarkQuery = analysis.query.raw_query || analysis.query.sector
+        fetch(`/api/benchmarks?sector=${encodeURIComponent(analysis.query.sector)}&geo=${encodeURIComponent(analysis.query.geography)}&q=${encodeURIComponent(benchmarkQuery)}`, { signal: AbortSignal.timeout(45_000) })
           .then(r => r.ok ? r.json() : null).then(value => { if (!cancelled && value) setBenchmarks(value as MarketContextResult) }).catch(() => undefined)
         setLoading(false)
         void loadThesis(analysis.narrative.fullAnalysisInputs)

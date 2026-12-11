@@ -22,4 +22,8 @@ test('market context benchmarks render sourced and explicit missing values witho
   assert.match(marketQuery, /must be supported by one supplied snippet and end with that snippet's \[S#\] citation/)
   assert.match(page, /data\.classification\.lowDataMode && market && \([\s\S]*?<MarketContextPanel/)
   assert.match(page, /data && !data\.classification\.lowDataMode && market && \([\s\S]*?<MarketContextPanel/)
+  assert.match(page, /benchmarkQuery = analysis\.query\.raw_query \|\| analysis\.query\.sector/)
+  assert.match(page, /&q=\$\{encodeURIComponent\(benchmarkQuery\)\}/)
+  const benchmarkRoute = await readFile(new URL('../app/api/benchmarks/route.ts', import.meta.url), 'utf8')
+  assert.match(benchmarkRoute, /getMarketContext\(sector, geography, query \|\| sector\)/)
 })
