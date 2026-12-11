@@ -303,6 +303,16 @@ const LOADING_STATUS_LINES = [
   'Writing the Premia read',
 ]
 
+const ANALYSIS_STAGE_DETAILS = [
+  { detail: 'Verifying deal publishers and source coverage' },
+  { detail: 'Evaluating transaction relevance and signal strength' },
+  { detail: 'Reading 90-day regional context and mentions' },
+  { detail: 'Market size, CAGR and valuation multiples' },
+  { detail: 'Synthesizing the verdict and diligence brief' },
+]
+
+const LOADING_PROGRESS = [12, 40, 62, 82, 96, 100]
+
 function loadingCurvePath(points: { x: number; y: number }[]) {
   if (points.length < 2) return ''
   let path = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`
@@ -477,10 +487,50 @@ function LiveLoadingChart({ ready }: { ready: boolean }) {
   )
 }
 
-function AnalysisLoadingScreen({ sector, stage, leaving = false }: { sector: string; stage: number; leaving?: boolean }) {
+function AnalysisLoadingScreen({ sector, stage, leaving = false, onCancel }: { sector: string; stage: number; leaving?: boolean; onCancel?: () => void }) {
   const [statusIndex, setStatusIndex] = useState(0)
   const [statusVisible, setStatusVisible] = useState(true)
+  const [telemetry, setTelemetry] = useState({ sources: 0, filings: 0, trackers: 0 })
+  const telemetryRef = useRef(telemetry)
   const ready = stage >= ANALYSIS_STAGES.length
+  const progress = LOADING_PROGRESS[Math.min(stage, LOADING_PROGRESS.length - 1)]
+
+  useEffect(() => {
+    const targets = [
+      { sources: 4, filings: 0, trackers: 0 },
+      { sources: 18, filings: 62, trackers: 100 },
+      { sources: 18, filings: 62, trackers: 100 },
+      { sources: 18, filings: 62, trackers: 100 },
+      { sources: 18, filings: 62, trackers: 100 },
+      { sources: 18, filings: 62, trackers: 100 },
+    ][Math.min(stage, 5)]
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (reduceMotion) {
+      const frame = window.requestAnimationFrame(() => {
+        telemetryRef.current = targets
+        setTelemetry(targets)
+      })
+      return () => window.cancelAnimationFrame(frame)
+    }
+
+    let frame = 0
+    const startedAt = performance.now()
+    const start = telemetryRef.current
+    const update = (now: number) => {
+      const amount = Math.min(1, (now - startedAt) / 500)
+      const eased = 1 - Math.pow(1 - amount, 3)
+      const next = {
+        sources: Math.round(start.sources + (targets.sources - start.sources) * eased),
+        filings: Math.round(start.filings + (targets.filings - start.filings) * eased),
+        trackers: Math.round(start.trackers + (targets.trackers - start.trackers) * eased),
+      }
+      telemetryRef.current = next
+      setTelemetry(next)
+      if (amount < 1) frame = window.requestAnimationFrame(update)
+    }
+    frame = window.requestAnimationFrame(update)
+    return () => window.cancelAnimationFrame(frame)
+  }, [stage])
 
   useEffect(() => {
     if (ready) return
@@ -501,40 +551,93 @@ function AnalysisLoadingScreen({ sector, stage, leaving = false }: { sector: str
 
   return (
     <div className={`analysis-loading-screen${leaving ? ' is-leaving' : ''}`} aria-label={`Analysing ${sector}`}>
-      <div className="analysis-loading-content">
-        <div className="analysis-loading-wordmark serif">Premia<span>·</span></div>
-        <div className="analysis-loading-kicker mono">SECTOR INTELLIGENCE</div>
-        <h1 className="analysis-loading-sector serif">{sector}</h1>
-        <ol
-          className="analysis-loading-stages"
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={ANALYSIS_STAGES.length}
-          aria-valuenow={stage}
-          aria-valuetext={ready ? 'Analysis ready' : `${stage} of ${ANALYSIS_STAGES.length} steps complete; ${ANALYSIS_STAGES[Math.min(stage, ANALYSIS_STAGES.length - 1)]} in progress`}
-        >
-          {ANALYSIS_STAGES.map((label, index) => {
-            const complete = index < stage
-            const active = index === stage
-            return (
-              <li key={label} className={`analysis-loading-step${index <= stage ? ' is-reachable' : ''}${complete ? ' is-complete' : active ? ' is-active' : ''}`} style={{ '--step-index': index } as CSSProperties} aria-current={active ? 'step' : undefined}>
-                <svg className="analysis-stage-icon" viewBox="0 0 20 20" aria-hidden="true">
-                  <circle className="analysis-stage-track" cx="10" cy="10" r="8" />
-                  <circle className="analysis-stage-ring" cx="10" cy="10" r="8" />
-                  <path className="analysis-stage-check" d="m6 10.2 2.5 2.5 5.7-5.8" />
-                </svg>
-                <span className="analysis-loading-step-label">{label}</span>
-              </li>
-            )
-          })}
-        </ol>
-        <LiveLoadingChart ready={ready} />
-        <p className={`analysis-loading-note${ready ? ' is-ready' : ''}`} aria-live="polite" aria-atomic="true">
-          <span className={`analysis-loading-note-copy${statusVisible || ready ? ' is-visible' : ''}`} aria-label={ready ? 'Ready' : `${LOADING_STATUS_LINES[statusIndex]}...`}>
-            {ready ? 'Ready' : LOADING_STATUS_LINES[statusIndex]}
-            {!ready && <span className="analysis-loading-ellipsis" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>}
-          </span>
-        </p>
+      <div className="analysis-loading-shell">
+        <header className="analysis-loading-header">
+          <div className="analysis-loading-brand-row">
+            <div className="analysis-loading-wordmark serif">Premia<span>·</span></div>
+            <span className="analysis-loading-header-divider" aria-hidden="true">/</span>
+            <div className="analysis-loading-query">
+              <span className="mono">Query</span>
+              <strong>{sector}</strong>
+            </div>
+          </div>
+          {onCancel && <button type="button" className="analysis-loading-cancel" onClick={onCancel}><span aria-hidden="true">×</span> Cancel analysis</button>}
+        </header>
+
+        <main className="analysis-loading-main">
+          <div className="analysis-loading-heading">
+            <div className="analysis-loading-kicker mono">Sector Intelligence · Live Synthesis</div>
+            <h1 className="analysis-loading-sector serif">{sector}</h1>
+            <p>Cross-referencing tracked deal publishers, exchange filings, and regional sector benchmarks.</p>
+          </div>
+
+          <section className="analysis-loading-dossier">
+            <div className="analysis-loading-pipeline">
+              <div className="analysis-loading-panel-heading">
+                <span className="mono">Analysis Pipeline</span>
+                <span className="mono analysis-loading-step-count">Step {Math.min(stage + 1, ANALYSIS_STAGES.length)} of {ANALYSIS_STAGES.length}</span>
+              </div>
+              <ol
+                className="analysis-loading-stages"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={ANALYSIS_STAGES.length}
+                aria-valuenow={stage}
+                aria-valuetext={ready ? 'Analysis ready' : `${stage} of ${ANALYSIS_STAGES.length} steps complete; ${ANALYSIS_STAGES[Math.min(stage, ANALYSIS_STAGES.length - 1)]} in progress`}
+              >
+                {ANALYSIS_STAGES.map((label, index) => {
+                  const complete = index < stage
+                  const active = index === stage
+                  return (
+                    <li key={label} className={`analysis-loading-step${complete ? ' is-complete' : active ? ' is-active' : ''}`} style={{ '--step-index': index } as CSSProperties} aria-current={active ? 'step' : undefined}>
+                      <span className="analysis-loading-step-marker" aria-hidden="true">
+                        {complete ? <span>✓</span> : active ? <i /> : index + 1}
+                      </span>
+                      <span className="analysis-loading-step-copy">
+                        <strong>{label}</strong>
+                        <small>{ANALYSIS_STAGE_DETAILS[index].detail}</small>
+                      </span>
+                    </li>
+                  )
+                })}
+              </ol>
+            </div>
+
+            <div className="analysis-loading-telemetry">
+              <div className="analysis-loading-panel-heading">
+                <span className="mono">Live Evidence Telemetry</span>
+                <span className="analysis-loading-streaming mono">Streaming</span>
+              </div>
+              <div className="analysis-loading-counters" aria-live="polite">
+                <div><strong>{telemetry.sources}</strong><span className="mono">Sources</span></div>
+                <div><strong>{telemetry.filings}</strong><span className="mono">Filings</span></div>
+                <div><strong>{telemetry.trackers}</strong><span className="mono">Tracker Items</span></div>
+              </div>
+              <div className="analysis-loading-chart-heading">
+                <span className="mono">12-Month Signal Density</span>
+                <span><i className="analysis-loading-deals-dot" /> <span className="mono">Deals</span><i className="analysis-loading-context-dot" /> <span className="mono">Context</span></span>
+              </div>
+              <LiveLoadingChart ready={ready} />
+              <div className="analysis-loading-publishers">
+                <span className="mono">Ingesting:</span>
+                {['Reuters', 'BSE India', 'Entrackr', 'Siblis Research'].map(publisher => <span key={publisher}>{publisher}</span>)}
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <footer className="analysis-loading-footer">
+          <div className="analysis-loading-progress-track" aria-hidden="true"><span style={{ width: `${progress}%` }} /></div>
+          <div>
+            <p className={`analysis-loading-note${ready ? ' is-ready' : ''}`} aria-live="polite" aria-atomic="true">
+              <span className={`analysis-loading-note-copy${statusVisible || ready ? ' is-visible' : ''}`} aria-label={ready ? 'Ready' : `${LOADING_STATUS_LINES[statusIndex]}...`}>
+                {ready ? 'Ready' : LOADING_STATUS_LINES[statusIndex]}
+                {!ready && <span className="analysis-loading-ellipsis" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>}
+              </span>
+            </p>
+            <span className="analysis-loading-remaining mono">{ready ? 'Complete' : `~${Math.max(1, 6 - stage)}s remaining`}</span>
+          </div>
+        </footer>
       </div>
     </div>
   )
@@ -570,17 +673,6 @@ function SkeletonVerdict({ isMobile }: { isMobile: boolean }) {
         ))}
       </div>
       <div className="shimmer" style={{ ...SH, width: '88%', height: 12, marginTop: 16 }} />
-    </section>
-  )
-}
-
-function SkeletonPremiaRead() {
-  return (
-    <section style={{ background: 'var(--results-soft-sage)', border: '1px solid var(--results-line)', borderLeft: '3px solid var(--results-sage)', borderRadius: 12, padding: '20px 24px' }}>
-      <div className="shimmer" style={{ ...SH, width: 96, height: 9, marginBottom: 14 }} />
-      <div className="shimmer" style={{ ...SH, width: '96%', height: 14, marginBottom: 9 }} />
-      <div className="shimmer" style={{ ...SH, width: '88%', height: 14, marginBottom: 9 }} />
-      <div className="shimmer" style={{ ...SH, width: '65%', height: 14 }} />
     </section>
   )
 }
@@ -1447,7 +1539,7 @@ function ResultsContent() {
   })()
 
   return (
-    <div className="results-page" style={{ minHeight: '100vh' }}>
+    <div className="results-page results-page--dossier" style={{ minHeight: '100vh' }}>
       {/* Print-safe pagination: keep each card whole instead of letting the
           browser's print/PDF engine slice text off mid-word at a page edge. */}
       <style jsx global>{`
@@ -1478,16 +1570,23 @@ function ResultsContent() {
           .source-flash { animation: none; }
         }
       `}</style>
-      {showLoadingScreen && <AnalysisLoadingScreen sector={thesis} stage={loadingStage} leaving={!loading} />}
+      {showLoadingScreen && <AnalysisLoadingScreen sector={thesis} stage={loadingStage} leaving={!loading} onCancel={() => router.push('/app')} />}
       {/* Top nav */}
-      <header className="results-header" style={{ padding: '14px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--results-line)' }}>
-        <button aria-label="Premia home" onClick={() => router.push('/app')} style={{ appearance: 'none', border: 0, background: 'transparent', padding: 0, display: 'inline-flex', alignItems: 'baseline', gap: 4 }}>
-          <span className="serif" style={{ fontSize: '1.4rem', color: 'var(--ink)', lineHeight: 1 }}>
-            Premia<span style={{ color: 'var(--terra)', fontSize: '0.6em', verticalAlign: 'super', marginLeft: 1 }}>·</span>
-          </span>
-        </button>
+      <header className="results-header">
+        <div className="results-header-leading">
+          <button className="results-back-link" onClick={() => router.push('/app')}>
+            <span aria-hidden="true">←</span> Back to search
+          </button>
+          <span className="results-header-divider" aria-hidden="true">|</span>
+          <div className="results-header-query">
+            <span className="serif">{thesis}</span>
+            {data && meta && <span className="results-header-status">{meta.label}</span>}
+          </div>
+        </div>
         {data && (
-          <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+          <div className="results-header-actions">
+            <a href="#data-basis" className="results-header-source-link">Data basis &amp; sources</a>
+            <button type="button" className="results-header-print" onClick={() => window.print()}>Print briefing</button>
             <button
               className="results-pin-button"
               onClick={handlePin}
@@ -1505,23 +1604,8 @@ function ResultsContent() {
                 borderRadius: 999,
                 cursor: 'pointer',
               } as CSSProperties}>
-              Pin to Pad
+              {pinned ? 'Pinned to Pad' : 'Pin to Pad'}
             </button>
-            <span style={{
-              marginTop: 6,
-              fontSize: 11,
-              fontWeight: 600,
-              letterSpacing: '.04em',
-              color: 'var(--results-sage)',
-              fontFamily: "var(--font-sans, 'Instrument Sans', sans-serif)",
-              opacity: pinned ? 1 : 0,
-              transform: pinned ? 'translateY(0)' : 'translateY(-4px)',
-              transition: 'opacity .2s ease, transform .2s ease',
-              pointerEvents: 'none',
-              whiteSpace: 'nowrap',
-            }}>
-              Pinned to Pad!
-            </span>
           </div>
         )}
       </header>
@@ -1555,25 +1639,7 @@ function ResultsContent() {
           </section>
         )}
 
-        {/* Back crumb */}
-        <button onClick={() => router.push('/app')} style={{ appearance: 'none', border: 0, background: 'transparent', color: 'var(--ink-mute)', font: '500 12px Instrument Sans', display: 'inline-flex', alignItems: 'center', gap: 5, marginBottom: 18, padding: 0 }}>
-          ← Back to search
-        </button>
-
-        {/* Title — always visible immediately from URL param */}
-        <h1 className="serif" style={{ fontSize: isMobile ? 26 : 34, lineHeight: 1.1, margin: '0 0 6px', letterSpacing: '-.01em', fontWeight: 400 }}>
-          {thesis}
-        </h1>
-        {data && <button className="results-print-button" onClick={() => window.print()}>Print briefing</button>}
-        {data && ((data.query.sector && data.query.sector !== 'Other') || (data.query.geography && data.query.geography !== 'Other')) && (
-          <div className="results-scope" aria-label="Analysis scope">
-            {data.query.sector && data.query.sector !== 'Other' && <span><strong>Sector</strong> {data.query.sector}</span>}
-            {data.query.geography && data.query.geography !== 'Other' && <span><strong>Geography</strong> {data.query.geography}</span>}
-          </div>
-        )}
-
-        {/* Subline — loading messages while fetching, real stats after */}
-        <div style={{ margin: '0 0 24px', minHeight: 22, overflow: 'hidden' }}>
+        <div className="results-page-context">
           {loading ? (
             <span className="shimmer" aria-hidden="true" style={{ display: 'block', width: 230, height: 12, borderRadius: 8 }} />
           ) : data ? (
@@ -1635,12 +1701,12 @@ function ResultsContent() {
             {data && meta ? (
               <div className="fade-up">
                 <section id="results-hero" className="results-card results-verdict" style={{ '--stage': meta.color, '--stage-bg': meta.bg, '--stage-border': `color-mix(in srgb, ${meta.color} 55%, transparent)`, overflow: 'hidden' } as CSSProperties}>
-                  <div style={{ position: 'relative' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                      <span className="results-classification-dot" style={{ background: meta.color, boxShadow: `0 0 0 4px color-mix(in srgb, ${meta.color} 20%, transparent)` }} />
-                      <span className="results-pill good" style={{ background: 'var(--results-anchor-surface)', color: 'var(--results-anchor-text)', border: `1px solid color-mix(in srgb, ${meta.color} 65%, transparent)` }}>{meta.label}</span>
+                  <div className="results-verdict-main">
+                    <div className="results-verdict-kicker">
+                      <span>Signal classification</span>
+                      <span>Sector: {data.query.sector}</span>
+                      <span>Geography: {data.query.geography}</span>
                     </div>
-                    <div className="mini-label results-hero-kicker">Signal classification</div>
                     <h2 className="serif results-hero-title" style={{ fontSize: isMobile ? 30 : 42 }}>{meta.label}</h2>
                     {displayState === 'LIMITED COVERAGE' ? <div className="results-hero-description">
                       <p style={{ margin: 0 }}>Premia&apos;s tracked sources captured few qualifying deals for {data.query.sector} in {data.query.geography}. The sector context below does not depend on deals.</p>
@@ -1651,12 +1717,26 @@ function ResultsContent() {
                         <p style={{ margin: 0 }}>{data.query.sector} in {data.query.geography}. Deal tracking is thin; the sector context below does not depend on deals.</p>
                       </div>
                     })() : <p className="results-hero-description">{displayState === 'ESTABLISHED' && (data?.classification.tier === 'limited' || data?.classification.tier === 'insufficient') ? 'Activity is limited in our tracked sources, so this classification rests on a thin sample. Opportunity is in differentiation, not discovery.' : meta.blurb}</p>}
+                    <div className="results-premia-read-integrated">
+                      <span className="mono">Premia read</span>
+                      <p>{data.narrative.premiaRead}</p>
+                      {isThinData && (() => {
+                        const size = market?.market_size
+                        const cagr = market?.cagr
+                        const sizeValue = size?.value == null ? null : size.value >= 1000 ? `$${(size.value / 1000).toFixed(1)}T` : `$${size.value.toFixed(1)}bn`
+                        const contextItems = [
+                          sizeValue && size?.publication_date ? `Market-size projection: ${sizeValue} for ${size.geography_scope ?? data.query.geography}, ${size.year ?? 'period not stated'}; ${size.source_name ?? 'source'} published ${size.publication_date}.` : null,
+                          cagr?.value != null && cagr.publication_date ? `Growth projection: ${cagr.value.toFixed(1)}% CAGR for ${cagr.geography_scope ?? data.query.geography}, ${cagr.period ?? 'period not stated'}; ${cagr.source_name ?? 'source'} published ${cagr.publication_date}.` : null,
+                        ].filter(Boolean)
+                        return contextItems.length ? <small><strong>Context:</strong> {contextItems.join(' ')}</small> : null
+                      })()}
+                    </div>
                   </div>
-                  <div style={{ textAlign: isMobile ? 'left' : 'right', position: 'relative' }}>
-                    <span className="mini-label results-evidence-chip" style={{ borderColor: meta.color }}>
-                      {confLabel.toUpperCase()}
-                    </span>
-                    <div className="results-verdict-confidence">Evidence strength · {confLabel}</div>
+                  <div className="results-verdict-evidence">
+                    <div className="results-verdict-evidence-heading">
+                      <span>Evidence strength</span>
+                      <span className="results-evidence-chip" style={{ borderColor: meta.color }}>{confLabel.toUpperCase()}</span>
+                    </div>
                     <div className="results-deal-meter" aria-label={`Deal evidence: ${data.counts.core90d} of ${data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} deals needed`}><span>{[0,1,2,3].map(i => <i key={i} className={i < Math.min(4, data.counts.core90d) ? 'is-filled' : ''} />)}</span><small>{data.counts.core90d} of {data.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL} deals needed</small></div>
                     <div className="results-banner-actions"><button type="button" onClick={() => router.push('/app')}>Widen source set</button><button type="button" className="is-secondary">Set alert for new deals</button></div>
                     {!canShareAnalysis && (
@@ -1667,14 +1747,7 @@ function ResultsContent() {
                 {data.note && <div role="status" className="results-card" style={{ marginTop: 10, padding: '10px 14px', fontSize: 12, lineHeight: 1.5, color: 'var(--ink-soft)', borderLeft: '3px solid var(--results-gold)' }}>
                   {data.note}
                 </div>}
-                {data.classification.lowDataMode && market && (
-                  <div className="fade-up results-prominent-benchmarks">
-                    <MarketContextPanel data={market ?? data.market} isMobile={isMobile} prominent fallbackGeography={data.query.geography} />
-                  </div>
-                )}
-                <SectorContextSection sector={data.query.sector} geography={data.query.geography} context={data.context} market={market} />
-                {isThinData && (data.context) && <div className="fade-up" data-state={sectionStates.context} style={{ display: 'grid', gap: 12, marginTop: 12 }}><SectorTimeline context={(data.context)!} /></div>}
-                <div className="results-metrics results-card" style={{ padding: 0, overflow: 'hidden' }}>
+                <div id="data-basis" className="results-metrics results-metrics--dossier results-card" style={{ padding: 0, overflow: 'hidden' }}>
                   {[
                     { label: 'Deals · 30d', value: data.counts.core30d, sub: displayVelLabel, color: 'var(--results-terra)' },
                     { label: 'Deals · 90d', value: data.counts.core90d, sub: 'transactions tracked', color: 'var(--results-terra)' },
@@ -1696,6 +1769,19 @@ function ResultsContent() {
                 {isThinData && !noTrackedDeals && <div className="results-card results-coverage-notes" style={{ padding: '10px 14px', fontSize: 11, lineHeight: 1.55, color: 'var(--ink-soft)', marginTop: 8 }}>
                   <strong>Coverage notes:</strong> {sourcePoolLine}. Tracked coverage in the last 90 days: {pluralize(data.counts.core90d ?? data.counts.core90d, 'deal')} · {pluralize(data.counts.mediaItems90d ?? 0, 'media item')} · {pluralize(data.deals.filings?.length ?? 0, 'filing')} · {pluralize(policyItemsCount, 'policy item')} · {pluralize(data.deals.startupTrackers?.length ?? 0, 'startup tracker item')}. Counts do not represent total market activity.
                 </div>}
+                <section className="results-market-section">
+                  <div className="results-section-heading">
+                    <div>
+                      <div className="mono">Market &amp; Sector Context</div>
+                      <h2>Sector benchmarks &amp; landscape</h2>
+                      <p>Context is sourced independently of deal volume for {data.query.sector} in {data.query.geography}. Global valuation multiples are labeled explicitly.</p>
+                    </div>
+                    <div className="results-confidence-legend"><span>Sourced</span><span>Indicative</span><span>Model Estimate</span></div>
+                  </div>
+                  {market && <div className="fade-up"><MarketContextPanel data={market} isMobile={isMobile} fallbackGeography={data.query.geography} /></div>}
+                  <SectorContextSection sector={data.query.sector} geography={data.query.geography} context={data.context} market={market} />
+                </section>
+                {isThinData && (data.context) && <div className="fade-up" data-state={sectionStates.context} style={{ display: 'grid', gap: 12, marginTop: 12 }}><SectorTimeline context={(data.context)!} /></div>}
                 {data && !isThinData && <p style={{ margin: '10px 0 0', color: 'var(--ink-soft)', fontSize: 12 }}>
                   Deal direction · {data.counts.core30d === 0 && data.classification.direction === 'Accelerating' ? 'No 30-day deal activity' : data.classification.direction} · {data.classification.strength} evidence
                 </p>}
@@ -1730,30 +1816,6 @@ function ResultsContent() {
               </div>
             ) : loading ? (
               <SkeletonVerdict isMobile={isMobile} />
-            ) : null}
-
-            {/* PREMIA READ */}
-            {data && meta ? (
-              <div className="fade-up">
-                <section className="results-card results-read" aria-labelledby="premia-read-title">
-                  <div id="premia-read-title" className="mini-label" style={{ color: 'var(--results-sage)', marginBottom: 12 }}>Premia read</div>
-                  <p>
-                    {data.narrative.premiaRead}
-                  </p>
-                  {isThinData && (() => {
-                    const size = market?.market_size
-                    const cagr = market?.cagr
-                    const sizeValue = size?.value == null ? null : size.value >= 1000 ? `$${(size.value / 1000).toFixed(1)}T` : `$${size.value.toFixed(1)}bn`
-                    const contextItems = [
-                      sizeValue && size?.publication_date ? `Market-size projection: ${sizeValue} for ${size.geography_scope ?? data.query.geography}, ${size.year ?? 'period not stated'}; ${size.source_name ?? 'source'} published ${size.publication_date}.` : null,
-                      cagr?.value != null && cagr.publication_date ? `Growth projection: ${cagr.value.toFixed(1)}% CAGR for ${cagr.geography_scope ?? data.query.geography}, ${cagr.period ?? 'period not stated'}; ${cagr.source_name ?? 'source'} published ${cagr.publication_date}.` : null,
-                    ].filter(Boolean)
-                    return contextItems.length ? <p style={{ margin: '12px 0 0', paddingTop: 10, borderTop: '1px solid var(--results-line)', fontSize: 12, lineHeight: 1.6, color: 'var(--ink-soft)' }}><strong>Context:</strong> {contextItems.join(' ')}</p> : null
-                  })()}
-                </section>
-              </div>
-            ) : loading ? (
-              <SkeletonPremiaRead />
             ) : null}
 
             {/* CHART + CONFIDENCE */}
@@ -1893,13 +1955,6 @@ function ResultsContent() {
             ) : sectionStates.chart === 'loading' && loading ? (
               <SkeletonChart isMobile={isMobile} />
             ) : null}
-
-            {/* MARKET CONTEXT PANEL — after chart for data-rich searches */}
-            {data && !data.classification.lowDataMode && market && (
-              <div className="fade-up">
-                <MarketContextPanel data={market ?? data.market} isMobile={isMobile} fallbackGeography={data.query.geography} />
-              </div>
-            )}
 
             {/* NARRATIVE */}
             {data ? (() => {
