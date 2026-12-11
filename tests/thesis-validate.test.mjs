@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   analyseThesis,
-  buildFactsOnly,
   citationsToSources,
   citedIds,
   countSectionsWithContent,
@@ -12,6 +11,7 @@ import {
   splitSentences,
 } from '../lib/thesis/validate.js'
 import { runThesisPipeline } from '../lib/thesis/orchestrate.js'
+import { buildSectorOverviewPrompt, getSectorOverview, validateGeneratedSectorOverview } from '../lib/thesis/sectorOverview.js'
 
 const entries = [
   { id: 'E1', type: 'deal_fact', text: 'Northgate bought Alder Pay for $48 million', source: 'Reuters', url: 'https://example.com/1', date: '2025-03-01' },
@@ -19,39 +19,25 @@ const entries = [
   { id: 'E3', type: 'research_regulation', text: 'The regulator requires a licence', source: 'Gov', url: null, date: null },
 ]
 
-const goodDraft = `## Sector Overview
+const goodDraft = `## Market snapshot
 
-The regulator requires a licence before any change of control [E3]. Buyers must plan for that step.
+The regulator requires a licence before any change of control [E3]. Financial services providers meet local customer and business needs.
 
-## Market Brief
+## Who is active
 
-**The Reality:** Northgate paid $48 million for Alder Pay [E1]. Only one tracked deal is on record.
+Local institutions serve consumers and businesses through digital channels.
 
-**The Macro Context:** Coverage of financing terms is missing from the retrieved sources.
+## Valuation and economics
 
-**The Execution Angle:** Check the licence position before pricing any approach to a target.
+Revenue depends on customer adoption, pricing, and service costs.
 
-## Insight Extraction
+## What the deal tape says
 
-**Surprising Observation:** One headline reports a sale of Alder Pay without any terms [E2].
+Tracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months for Financial Services in United Kingdom (classification scope: core-12m). The 90-day directional threshold is 2 deals. There are too few tracked deals to establish a trend.
 
-**Why This Matters:** Without terms nobody can benchmark a price for similar firms.
+## So what
 
-## Contrarian Lens
-
-**Alternative Interpretation:** One deal may simply be the only one that was reported.
-
-## Change Detection
-
-* A second reported deal would change how thin this looks.
-
-## What our sources show
-
-Tracked sources show 1 deal record in 90 days.
-
-## Who Should Care
-
-Investors should read the licence rule first.`
+Verify local operators and comparable-company economics before drawing a market-wide conclusion.`
 
 const params = {
   userInput: 'Payments in the UK',
@@ -64,6 +50,11 @@ const params = {
   mediaCount90d: 3,
   sourceCount: 2,
   signalTier: 'insufficient',
+  analysisContext: {
+    classification: { direction: 'Early signal (limited data)', strength: 'Low', scope: 'core-12m', rule: 'early-signal-core-12m', scopeLabel: 'core deals over 12 months' },
+    counts: { core90d: 1, core12m: 2 },
+    rules: { MIN_CORE_DEALS_FOR_DIRECTIONAL: 2 },
+  },
   confidencePercent: 10,
   activeMonths: 1,
   expansionDescription: null,
@@ -90,13 +81,18 @@ test('unknown citation ids are hard violations and the sentence is removed', () 
   assert.ok(cleaned.includes('[E1]'))
 })
 
-test('stage and trend language is a hard violation for insufficient and limited tiers only', () => {
+test('stage language is blocked for insufficient data; limited data only blocks strong stage claims', () => {
   const text = '## Market Brief\n\nThe sector shows strong momentum [E1]. Buyers are active [E1].'
-  for (const tier of ['insufficient', 'limited']) {
-    const r = analyseThesis(text, { entryIds: ['E1'], signalTier: tier })
-    assert.equal(r.violations.filter(v => v.type === 'stage_trend').length, 1)
-    assert.ok(!r.cleaned.includes('momentum'))
-  }
+  const insufficient = analyseThesis(text, { entryIds: ['E1'], signalTier: 'insufficient' })
+  assert.equal(insufficient.violations.filter(v => v.type === 'stage_trend').length, 1)
+  assert.ok(!insufficient.cleaned.includes('momentum'))
+  const limited = analyseThesis(text, { entryIds: ['E1'], signalTier: 'limited' })
+  assert.equal(limited.violations.filter(v => v.type === 'stage_trend').length, 1)
+  assert.ok(!limited.cleaned.includes('momentum'))
+  const directional = analyseThesis('## Market Brief\n\nThe small sample leans toward deal activity [E1].', { entryIds: ['E1'], signalTier: 'limited' })
+  assert.equal(directional.violations.filter(v => v.type === 'stage_trend').length, 0)
+  const overclaim = analyseThesis('## Market Brief\n\nThe sector has consensus [E1].', { entryIds: ['E1'], signalTier: 'limited' })
+  assert.equal(overclaim.violations.filter(v => v.type === 'stage_trend').length, 1)
   const strong = analyseThesis(text, { entryIds: ['E1'], signalTier: 'strong' })
   assert.equal(strong.violations.filter(v => v.type === 'stage_trend').length, 0)
   assert.ok(strong.cleaned.includes('momentum'))
@@ -108,6 +104,58 @@ test('uncited numbers are logged but the sentence is kept', () => {
   assert.equal(violations.length, 1)
   assert.equal(violations[0].hard, false)
   assert.ok(cleaned.includes('$50 million'))
+})
+
+test('citation-free descriptive prose in The sector is exempt, but figures and named organizations still need citations', () => {
+  const descriptive = analyseThesis('## The sector\n\nTransactions can include acquisitions, minority investments, and partnerships.', {
+    entryIds: [], signalTier: 'strong', scopeNames: ['Fintech', 'India'],
+  })
+  assert.equal(descriptive.violations.some(v => v.type === 'uncited_fact'), false)
+
+  const specific = analyseThesis('## The sector\n\nAcme Group operates a payments platform in 2025.', {
+    entryIds: [], signalTier: 'strong', scopeNames: ['Fintech', 'India'],
+  })
+  assert.equal(specific.violations.filter(v => v.type === 'uncited_fact').length, 1)
+  assert.equal(specific.violations[0].hard, false)
+})
+
+test('Gemini-written uncited descriptive sector overview survives validation', () => {
+  const overview = '## The sector\n\nThis sector provides digital tools for business operations. Transactions can involve software platforms, specialist providers, and strategic partnerships.\n\n## What the data says\n\nTracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months for Financial Services in United Kingdom (classification scope: core-12m). The sample is too small to establish a trend.'
+  const result = analyseThesis(overview, {
+    entryIds: [], signalTier: 'insufficient', analysisContext: { counts: { core90d: 1, core12m: 2 } },
+    scopeNames: ['Financial Services', 'United Kingdom', 'core-12m'],
+  })
+  assert.equal(result.violations.some(v => v.type === 'uncited_fact'), false)
+  assert.match(result.cleaned, /This sector provides digital tools/)
+  assert.match(result.cleaned, /Transactions can involve software platforms/)
+})
+
+test('validator replaces internal scope codes with plain language while preserving count checks', () => {
+  const raw = `## The sector\n\nFinancial services supports business and consumer financial needs.\n\n## What the data says\n\nTracked sources show 1 deal in the last 90 days and 2 deals in the last 12 months for Financial Services in United Kingdom (classification scope: core-12m).`
+  const result = analyseThesis(raw, {
+    entryIds: [], signalTier: 'limited', analysisContext: { counts: { core90d: 1, core12m: 2 } },
+    scopeNames: ['Financial Services', 'United Kingdom', 'core-12m'],
+  })
+  assert.doesNotMatch(result.cleaned, /core-12m|classification scope/i)
+  assert.match(result.cleaned, /in the 12-month window/i)
+  assert.equal(result.violations.some(v => v.type === 'analysis_count_mismatch' || v.type === 'analysis_count_missing'), false)
+  const mismatch = analyseThesis(raw.replace('1 deal in the last 90 days', '2 deals in the last 90 days'), {
+    entryIds: [], signalTier: 'limited', analysisContext: { counts: { core90d: 1, core12m: 2 } },
+  })
+  assert.ok(mismatch.violations.some(v => v.type === 'analysis_count_mismatch'))
+})
+
+test('sector overview catalogue covers parser sectors and validates generated prose for unknown sectors', () => {
+  for (const sector of ['Fintech', 'AI & Data Infrastructure', 'Defence & Aerospace', 'Climate Infrastructure', 'Logistics & Supply Chain', 'Healthcare IT', 'Education Tech', 'Robotics', 'Agriculture Tech', 'Semiconductors', 'Real Estate', 'Cybersecurity', 'Energy']) {
+    assert.ok(getSectorOverview(sector), `missing overview for ${sector}`)
+    assert.doesNotMatch(getSectorOverview(sector), /\d|\b[A-Z][a-z]+\s+[A-Z][a-z]+\b/)
+  }
+  assert.ok(getSectorOverview('Education Technology'))
+  const prompt = buildSectorOverviewPrompt('Specialty Materials', 'Kenya')
+  assert.match(prompt, /Do not include any numbers, dates, named companies, named organizations, or proper nouns/i)
+  assert.equal(validateGeneratedSectorOverview('This sector supplies specialized materials. Transactions include acquisitions and partnerships.'), 'This sector supplies specialized materials. Transactions include acquisitions and partnerships.')
+  assert.equal(validateGeneratedSectorOverview('The Acme Group leads this field. Transactions follow its model.'), null)
+  assert.equal(validateGeneratedSectorOverview('This sector had 3 major deals.'), null)
 })
 
 test('the sources section is exempt from the uncited-fact check', () => {
@@ -125,14 +173,12 @@ test('labels survive when a later sentence in the line is removed', () => {
 
 test('missingHeadings lists absent sections', () => {
   assert.deepEqual(missingHeadings(goodDraft), [])
-  assert.deepEqual(missingHeadings('## Sector Overview\n\nText here now.'), [
-    'Market Brief', 'Insight Extraction', 'Contrarian Lens', 'Change Detection', 'What our sources show', 'Who Should Care',
-  ])
+  assert.deepEqual(missingHeadings('## The sector\n\nText here now.'), ['Who is active', 'Valuation and economics', 'What the deal tape says', 'So what'])
 })
 
 test('countSectionsWithContent ignores empty sections and guard boilerplate', () => {
-  assert.equal(countSectionsWithContent(goodDraft).count, 7)
-  const hollow = '## Sector Overview\n\n## Market Brief\n\n## Insight Extraction\n\nOne real honest sentence here.\n\n## What our sources show\n\nTracked data remains thin here, so this section only records what the sources actually show and what would need to change to justify a stronger call.'
+  assert.equal(countSectionsWithContent(goodDraft).count, 5)
+  const hollow = '## Market snapshot\n\n## Who is active\n\n## Valuation and economics\n\n## What the deal tape says\n\nOne real honest sentence here.\n\n## So what'
   assert.equal(countSectionsWithContent(hollow).count, 1)
 })
 
@@ -141,15 +187,6 @@ test('citationsToSources numbers ids by first use and strips raw ids', () => {
   assert.equal(text, 'First [1]. Second [2][1]. Gone.')
   assert.deepEqual(sources.map(s => [s.n, s.id]), [[1, 'E3'], [2, 'E1']])
   assert.ok(!/\[E\d+\]/.test(text))
-})
-
-test('buildFactsOnly reports counts, headlines and the honest line', () => {
-  const f = buildFactsOnly({ count30d: 0, count90d: 1, count365d: 2, mediaCount90d: 3, sourceCount: 2, items: params.synthesisItems })
-  assert.ok(f.text.startsWith('## What our sources show'))
-  assert.ok(f.text.includes('A full written read could not be produced for this thesis.'))
-  assert.ok(f.text.includes('Alder Pay sold [1]'))
-  assert.equal(f.sources[0].url, 'https://example.com/2')
-  assert.ok(buildFactsOnly({ count30d: 0, count90d: 0, mediaCount90d: 0, sourceCount: 0, quota: true }).text.includes('at capacity'))
 })
 
 test('parseCriticJson tolerates fences and bad output', () => {
@@ -192,9 +229,9 @@ test('clean draft: writer + critic only, no retry, citations converted', async (
   assert.equal(calls[1].opts.json, true)
   assert.ok(!/\[E\d+\]/.test(r.thesis))
   assert.equal(r.meta.evidence_available, 3)
-  assert.equal(r.meta.evidence_cited, 3)
+  assert.equal(r.meta.evidence_cited, 1)
   assert.equal(r.meta.evidence_headline_only, 1)
-  assert.equal(r.thesis_sources.length, 3)
+  assert.equal(r.thesis_sources.length, 1)
 })
 
 test('critic issues trigger exactly one retry, never a second loop', async () => {
@@ -213,7 +250,7 @@ test('critic issues trigger exactly one retry, never a second loop', async () =>
 })
 
 test('a draft with an unknown citation is retried and cleaned', async () => {
-  const bad = goodDraft.replace('[E1]', '[E9]')
+  const bad = goodDraft.replace('[E3]', '[E9]')
   const { call } = makeCall([bad, '{"issues":[]}', bad])
   const r = await run(call)
   assert.equal(r.meta.retry_ran, true)
@@ -229,29 +266,61 @@ test('critic failure does not stop the pipeline', async () => {
   assert.equal(r.meta.retry_ran, false)
 })
 
-test('writer quota error returns the facts-only read and flags quota', async () => {
+test('writer quota error retries then renders deterministic sections when both models fail', async () => {
   const { call } = makeCall([new Error('429 Too Many Requests: quota exceeded')])
   const r = await run(call)
   assert.equal(r.meta.quota_error, true)
   assert.equal(r.meta.fallback, true)
-  assert.equal(r.meta.fallback_reason, 'writer_failed')
-  assert.ok(r.thesis.includes('could not be produced'))
+  assert.equal(r.meta.fallback_reason, 'writer_retry_empty')
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /Live background research was unavailable for this request\. Retry to load sourced context\./)
+  assert.match(r.thesis, /## Who is active/)
+  assert.match(r.thesis, /## Valuation and economics/)
+  assert.match(r.thesis, /## What the deal tape says/)
 })
 
-test('a hollow thesis falls back to facts-only', async () => {
-  const hollow = '## Sector Overview\n\n## Market Brief\n\n## Insight Extraction\n\n## Contrarian Lens\n\n## Change Detection\n\n## Who Should Care\n\nShort.'
+test('an empty section is repaired with deterministic analysis instead of suppressing the thesis', async () => {
+  const hollow = '## The sector\n\n## What the data says'
   const { call } = makeCall([hollow, '{"issues":[]}', hollow])
   const r = await run(call)
   assert.equal(r.meta.fallback, true)
-  assert.equal(r.meta.fallback_reason, 'hollow')
-  assert.ok(r.thesis.startsWith('## What our sources show'))
+  assert.equal(r.meta.fallback_reason, 'validator_repaired')
+  assert.ok(r.thesis.startsWith('## Market snapshot'))
+  assert.match(r.thesis, /## What the deal tape says/)
+  assert.match(r.thesis, /## Who is active/)
+  assert.ok(r.thesis.length > 100)
 })
 
-test('no evidence means no model calls and a facts-only read', async () => {
+test('when every writer sentence fails validation, every section receives deterministic fallback text', async () => {
+  const invalid = `## The sector
+
+An unsupported company acted [E9].
+
+## What the data says
+
+Tracked sources show 8 deals in the last 90 days and 9 deals in the last 12 months for Financial Services in United Kingdom.`
+  const { call } = makeCall([invalid, '{"issues":[]}', invalid])
+  const r = await run(call)
+  assert.equal(r.meta.retry_ran, true)
+  assert.ok(['validator_repaired', 'empty_section_repaired'].includes(r.meta.fallback_reason))
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /## What the deal tape says\n\n1 deal in the last 90 days and 2 deals in the last 12 months/)
+  assert.match(r.thesis, /## Who is active/)
+  assert.match(r.thesis, /## Valuation and economics/)
+  assert.match(r.thesis, /## So what/)
+  assert.ok(r.thesis.length > 100)
+})
+
+test('no evidence keeps deterministic analysis visible if the writer is empty', async () => {
   const { call, calls } = makeCall([])
   const r = await run(call, { entries: [] })
-  assert.equal(calls.length, 0)
-  assert.equal(r.meta.fallback_reason, 'no_evidence')
+  assert.equal(calls.length, 1)
+  assert.equal(r.meta.fallback_reason, 'writer_empty')
+  assert.match(r.thesis, /^## Market snapshot/)
+  assert.match(r.thesis, /Live background research was unavailable for this request\. Retry to load sourced context\./)
+  assert.match(r.thesis, /## Who is active/)
+  assert.match(r.thesis, /## Valuation and economics/)
+  assert.match(r.thesis, /## What the deal tape says/)
 })
 
 test('retry is skipped when too much time has passed', async () => {

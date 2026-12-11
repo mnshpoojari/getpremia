@@ -30,9 +30,10 @@ test('format: bold labels and existing bullet lists are left alone', () => {
 })
 
 test('guard: the signal section is followed by a blank line before the next heading', () => {
-  const text = '## What our sources show\nOld body.\n## Who Should Care\nInvestors: act.'
+  const text = '## What the data says\nOld body.\n## The sector\nSector body.'
   const out = applySignalSectionGuard(text, 'insufficient')
-  assert.match(out, /\n\n## Who Should Care/)
+  assert.equal(out, text)
+  assert.doesNotMatch(out, /What our sources show/)
 })
 
 test('evidence dates: result date, then URL year, then newest past year in the text, ignoring forecasts', () => {
@@ -57,14 +58,30 @@ test('search entries carry the Tavily date', () => {
   assert.equal(e.type, 'research_structure')
 })
 
-test('recency check: old entry cited without a year is flagged but the sentence is kept', () => {
-  const entries = [{ id: 'E1', date: '2018-11-01' }, { id: 'E2', date: '2026-05-01' }]
-  const text = '## Insight Extraction\n\n**Surprising Observation:** Buyers took 35 of 44 deals [E1]. In 2018, buyers took 35 of 44 deals [E1]. Fresh deal activity continues [E2].'
-  const { violations, cleaned } = analyseThesis(text, { entryIds: ['E1', 'E2'], signalTier: 'sufficient', entries })
-  const flags = violations.filter(v => v.type === 'old_entry_no_year')
-  assert.equal(flags.length, 1)
-  assert.equal(flags[0].hard, false)
-  assert.match(cleaned, /Buyers took 35 of 44 deals \[E1\]\./)
+const oldEntry = { id: 'E1', date: '2018-11-01' }
+const currentEntry = { id: 'E2', date: new Date().toISOString().slice(0, 10) }
+const cleanRecencySentence = (sentence, entry = oldEntry) => analyseThesis(
+  `## Market Brief\n\n${sentence}`,
+  { entryIds: [entry.id], signalTier: 'sufficient', entries: [entry] },
+).cleaned.split('\n\n').at(-1)
+
+test('recency fix frames an old cited entry with its source year when the sentence has no year', () => {
+  assert.equal(cleanRecencySentence('Buyers took 35 of 44 deals [E1].'), 'Earlier context (2018): Buyers took 35 of 44 deals [E1].')
+})
+
+test('recency fix replaces an unrelated year with the cited old entry year', () => {
+  assert.equal(cleanRecencySentence('In 2026, buyers took 35 of 44 deals [E1].'), 'Earlier context (2018): In 2018, buyers took 35 of 44 deals [E1].')
+})
+
+test('recency fix leaves an old citation correctly framed with its matching year unchanged', () => {
+  const sentence = 'Earlier context (2018): Buyers took 35 of 44 deals in 2018 [E1].'
+  assert.equal(cleanRecencySentence(sentence), sentence)
+})
+
+test('recency fix leaves a current cited entry unchanged', () => {
+  const year = currentEntry.date.slice(0, 4)
+  const sentence = `In ${year}, buyers took 35 of 44 deals [E2].`
+  assert.equal(cleanRecencySentence(sentence, currentEntry), sentence)
 })
 
 test('premia read: rejects capital-ahead wording when media exceeds deals, and the reverse', () => {

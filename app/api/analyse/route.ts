@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Parser from 'rss-parser'
-import { buildFactsOnly } from '@/lib/thesis/validate'
-import { generateContent } from '@/lib/thesis'
-import { MODELS } from '@/lib/thesis/config'
+import { generateContent, generateRelevanceContent } from '@/lib/thesis'
+import { MODELS, getAIStatusNote } from '@/lib/thesis/config'
 import { prefetchDealFacts, prefetchSectorResearch } from '@/lib/thesis/evidence'
 import { StageTimer, currentTimer, runWithTimer, timed } from '@/lib/thesis/timing'
-import { gapDirectionLabel, premiaReadGapContradiction } from '@/lib/thesis/premiaCheck'
+import { premiaReadGapContradiction, premiaReadStructureViolation, premiaReadToneViolation } from '@/lib/thesis/premiaCheck'
+import { withRelevanceFallback } from '@/lib/analysis/relevanceFallback.js'
+import { buildHeuristicRelevanceMap, inferDealTargetText, isCoreDealRelevant, type ItemRelevanceResult } from '@/lib/analysis/relevance.js'
 import { getMarketContext } from '@/lib/queries/marketContext'
+import { fallbackSectorContext, getSectorContext } from '@/lib/queries/sectorContext'
 import { dealExclusionReason, hasDealTransactionPhrase } from '@/lib/dealRules'
 import { SIGNAL_THRESHOLDS, activeMonthsInWindow, calculateMomentum, getSignalTier, hasDocumentedPriorPeak, shouldShowDealTrend, shouldShowSignalGap, toPercentages } from '@/lib/signalLogic'
+import { ANALYSIS_RULES, buildThinDataPremiaRead, citedBackgroundSources, classifyAnalysis, parseAnalysisQuery, parentGeography, pluralize, relevanceScore, validateAnalysis, validateNarrativeCounts } from '@/lib/analysis/core'
 
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
+
+const ROUTE_BUDGET_MS = 54_000
+function makeBudget(startedAt: number) {
+  return (capMs: number, reserveMs = 0) => Math.max(1_500, Math.min(capMs, ROUTE_BUDGET_MS - (Date.now() - startedAt) - reserveMs))
+}
 
 const SUPABASE_URL = process.env.SUPABASE_URL
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -42,23 +50,35 @@ function isoDate(d: Date): string {
 // ── Step 1: Parse thesis ───────────────────────────────────────────────────────
 
 async function parseThesis(thesis: string) {
+  const detected = parseAnalysisQuery(thesis)
+  // Explicit terms from the user's query take precedence over model guesses.
+  // The model is only used to classify an unfamiliar term; known geography
+  // and sector aliases never get overwritten.
+  if (detected.sector !== 'Other' && detected.geography !== 'Other') return detected
   const prompt = `Parse this investment thesis into structured components.
 Return ONLY JSON, no explanation.
 
 Thesis: "${thesis}"
 
 {
-  "sector": "match to one of: Healthcare IT, Climate Infrastructure, B2B SaaS, Fintech, Consumer Tech, Industrial Tech, Real Estate, Energy, Financial Services, Media & Entertainment, Retail & Consumer, Logistics & Supply Chain, Education Tech, Defence & Aerospace, Agriculture Tech, Other",
+  "sector": "match to one of: Healthcare IT, Climate Infrastructure, B2B SaaS, Fintech, Consumer Tech, Industrial Tech, Real Estate, Energy, Financial Services, Media & Entertainment, Retail & Consumer, Logistics & Supply Chain, Education Tech, Defence & Aerospace, Agriculture Tech, AI & Data Infrastructure, Robotics, Semiconductors, Cybersecurity, Other",
   "sub_sector": "the specific niche within that sector, as the user stated it — e.g. 'femtech', 'hospital management software', 'buy now pay later'. Use the user's exact words, not a generic label. Leave empty string if the thesis is already at sector level.",
-  "geography": "match to one of: United States, India, United Kingdom, Germany, France, Southeast Asia, Middle East, Australia, China, Africa, Nigeria, Kenya, South Africa, Latin America, Brazil, Mexico, Colombia, Indonesia, Vietnam, Turkey, Pakistan, Bangladesh, Eastern Europe, Central Asia, Japan, Other",
+  "geography": "match to one of: United Arab Emirates, United States, India, United Kingdom, Germany, France, Singapore, Southeast Asia, Middle East, Australia, China, Africa, Nigeria, Kenya, South Africa, Latin America, Brazil, Mexico, Colombia, Indonesia, Vietnam, Turkey, Pakistan, Bangladesh, Eastern Europe, Central Asia, Japan, Taiwan, Canada, Saudi Arabia, Other",
   "raw_query": "2-4 words for Google News search — use the sector/product terms only, never investment strategy words like 'roll-ups', 'consolidation', 'vertical integration', 'buyout strategy'. e.g. for 'Healthcare IT roll-ups in the US' → 'healthcare IT'; for 'femtech in the UK' → 'femtech UK'; for 'B2B SaaS Germany' → 'B2B SaaS Germany'"
 }`
 
-  return extractJSON(await timed('parse', () => generateContent(prompt, MODELS.parse, 'parse'))) as {
+  const modelParsed = extractJSON(await timed('parse', () => generateContent(prompt, MODELS.parse, 'parse'))) as {
     sector: string
     sub_sector: string
     geography: string
     raw_query: string
+  }
+  return {
+    ...detected,
+    sector: detected.sector !== 'Other' ? detected.sector : String(modelParsed.sector || 'Other'),
+    geography: detected.geography !== 'Other' ? detected.geography : String(modelParsed.geography || 'Other'),
+    sub_sector: detected.sub_sector || modelParsed.sub_sector || '',
+    raw_query: detected.raw_query || modelParsed.raw_query || thesis.slice(0, 60),
   }
 }
 
@@ -134,6 +154,14 @@ interface NewsItem {
   originalTitle?: string  // set after translation; original language title
 }
 
+interface LaneItem {
+  title: string
+  url: string
+  published_date: string
+  source: string
+  tag?: string
+}
+
 interface StoredDealRow {
   title: string
   url: string
@@ -167,6 +195,8 @@ interface FeedHealthRow {
   sector: string | null
   feed_role: string | null
 }
+
+interface StoredSubThemeRow { url: string; sub_themes?: string[] | null }
 
 async function fetchNewsItems(query: string, locale?: { hl: string; gl: string; ceid: string }): Promise<NewsItem[]> {
   try {
@@ -249,9 +279,9 @@ async function supabaseRest<T>(path: string): Promise<T> {
 function titleMatchesQuery(title: string, snippet: string | null | undefined, rawQuery: string): boolean {
   const text = `${title} ${snippet ?? ''}`.toLowerCase()
   const terms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
-    .filter(w => w.length > 3 && !GEO_STOP_TERMS.has(w))
+    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
   if (terms.length === 0) return true
-  return terms.some(term => text.includes(term))
+  return terms.every(term => text.includes(term))
 }
 
 function roleFilterParam(column: string): string {
@@ -304,7 +334,7 @@ async function getStoredSignalData(sector: string, geography: string, rawQuery: 
       ])
       unhealthyFeeds = []
     }
-    const dealRows = storedDealRows.filter(row =>
+    const dealCandidates = storedDealRows.filter(row =>
       row.is_deal !== false &&
       Boolean(row.buyer_name || row.target_name) &&
       hasDealTransactionPhrase(row.title) &&
@@ -314,6 +344,22 @@ async function getStoredSignalData(sector: string, geography: string, rawQuery: 
         row.source ?? '',
       )
     )
+    const diagnosticStoredRows = dealCandidates.filter(row => /dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(row.title))
+    if (diagnosticStoredRows.length) console.info('[relevance-diagnostic-source]', JSON.stringify(diagnosticStoredRows.map(row => ({ source_path: 'stored', title: row.title, tagged_sector: row.sector, tagged_geography: row.geography, source: row.source }))))
+    if (dealCandidates.length > ANALYSIS_RULES.MAX_STORED_RELEVANCE_ITEMS) {
+      console.warn('[analysis] stored deal relevance capped', JSON.stringify({ candidates: dealCandidates.length, assessed: ANALYSIS_RULES.MAX_STORED_RELEVANCE_ITEMS }))
+    }
+    const relevanceCandidates = dealCandidates.slice(0, ANALYSIS_RULES.MAX_STORED_RELEVANCE_ITEMS)
+    const storedRelevance = await withTimeout(
+      assessRelevanceInChunks(relevanceCandidates.map(row => ({ title: row.title, url: row.url })), rawQuery, sector, geography, rawQuery),
+      12_000,
+    )
+    if (!storedRelevance) return null
+    const dealRows = relevanceCandidates.filter(row => {
+      const match = storedRelevance.get(row.url) ?? storedRelevance.get(row.title)
+      if (!match) return false
+      return isCoreDealRelevant(match, sector, geography)
+    })
 
     const relevantNarrative = narrativeRows.filter(item =>
       (sector === 'Other' || !item.feed_sector || item.feed_sector === sector || titleMatchesQuery(item.title, item.snippet, rawQuery)) &&
@@ -360,6 +406,13 @@ async function getStoredSignalData(sector: string, geography: string, rawQuery: 
     const mediaCount30d = relevantNarrative.filter(
       item => item.published_date && item.published_date >= cutoff30
     ).length
+    let subThemeRows: StoredSubThemeRow[] = []
+    try {
+      subThemeRows = await supabaseRest<StoredSubThemeRow[]>(
+        `deal_items?select=url,sub_themes&is_deal=eq.true&published_at=gte.${cutoff365}&order=published_at.desc&limit=500`
+      )
+    } catch { /* older databases may not have deal tagging enabled yet */ }
+    const subThemesByUrl = new Map(subThemeRows.map(row => [row.url, row.sub_themes ?? []]))
 
     return {
       dealData: {
@@ -371,6 +424,12 @@ async function getStoredSignalData(sector: string, geography: string, rawQuery: 
             url: item.url,
             published_date: item.published_date!,
             source: sourceForDeal(item),
+            buyer_name: item.buyer_name,
+            target_name: item.target_name,
+            target_geography: storedRelevance.get(item.url)?.target_geography ?? item.geography,
+            target_sector: storedRelevance.get(item.url)?.target_sector ?? item.sector,
+            investor_geography: null,
+            sub_themes: subThemesByUrl.get(item.url) ?? [],
           })),
         count30d,
         count90d,
@@ -429,61 +488,9 @@ const GEO_STOP_TERMS = new Set([
 function isTopicRelevant(title: string, rawQuery: string): boolean {
   const t = title.toLowerCase()
   const terms = rawQuery.toLowerCase().replace(/[^a-z\s]/g, '').split(/\s+/)
-    .filter(w => w.length > 3 && !GEO_STOP_TERMS.has(w))
+    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
   if (terms.length === 0) return true
   return terms.every(term => t.includes(term))
-}
-
-type ItemRelevanceResult = {
-  url: string
-  title: string
-  is_sector_match: boolean
-  is_geography_match: boolean
-  confidence: number
-  reason: string
-}
-
-function deriveGeographyAliases(geography: string): string[] {
-  if (geography === 'Other') return []
-  return Array.from(new Set([
-    ...(GEO_ALIASES[geography] ?? [geography.toLowerCase()]),
-    geography.toLowerCase(),
-  ]))
-}
-
-function heuristicItemRelevance(
-  title: string,
-  url: string,
-  sector: string,
-  geography: string,
-  rawQuery: string
-): ItemRelevanceResult {
-  const text = title.toLowerCase()
-  const queryTerms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
-    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
-  const sectorTerms = sector.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
-    .filter(w => w.length > 2 && !GEO_STOP_TERMS.has(w))
-  const geographyAliases = deriveGeographyAliases(geography)
-  const sectorMatch = sector === 'Other'
-    ? queryTerms.some(term => text.includes(term))
-    : sectorTerms.length > 0 && sectorTerms.every(term => text.includes(term) || queryTerms.some(q => q.includes(term)))
-  const geographyMatch = geography === 'Other'
-    ? true
-    : geographyAliases.some(alias => text.includes(alias) || /\b(?:uae|gulf|gcc|dubai|abu dhabi)\b/.test(text) && alias.includes('uae'))
-    || (geography === 'Middle East' && /\b(?:uae|dubai|abu dhabi|gcc|gulf|emirates|saudi|qatar|oman|kuwait|bahrain)\b/.test(text))
-  const confidence = Math.min(0.99, (sectorMatch ? 0.55 : 0.15) + (geographyMatch ? 0.4 : 0.15))
-  return {
-    url,
-    title,
-    is_sector_match: sectorMatch,
-    is_geography_match: geographyMatch,
-    confidence,
-    reason: sectorMatch && geographyMatch
-      ? 'Matches thesis sector and geography terms.'
-      : !sectorMatch
-        ? 'Off-sector language or a different business category than the thesis.'
-        : 'Geography mentions do not align with the thesis scope.'
-  }
 }
 
 async function assessRelevanceBatch(
@@ -491,30 +498,32 @@ async function assessRelevanceBatch(
   thesis: string,
   sector: string,
   geography: string,
-  rawQuery: string
+  rawQuery: string,
+  mode: 'deal' | 'mention' = 'deal'
 ): Promise<Map<string, ItemRelevanceResult>> {
   if (items.length === 0) return new Map()
 
   const prompt = `Assess each item below for relevance to the thesis. Return ONLY JSON with this exact shape:
-{"items":[{"key":"<unique item key>","title":"<title>","is_sector_match":true|false,"is_geography_match":true|false,"confidence":0.0,"reason":"one-line reason"}]}
+{"items":[{"key":"<unique item key>","title":"<title>","target_sector":"<target sector or unknown>","target_geography":"<target location, not investor location, or unknown>","is_sector_match":true|false,"is_geography_match":true|false,"confidence":0.0,"reason":"one-line reason"}]}
 
 Rules:
-- Use true only when the item clearly fits the thesis sector and geography.
-- Do not permit a title to count if it is off-topic or outside the named geography.
+- ${mode === 'deal' ? 'Judge the target company, not the investor/acquirer, for geography and sector.' : 'Judge whether the item itself directly concerns this sector in this geography.'}
+- ${mode === 'deal' ? 'Set the geography match false when only the investor is in the requested geography or the target location is unknown.' : 'A passing item must be substantively about the requested geography; a passing reference or unrelated mention is insufficient.'}
+- ${mode === 'deal' ? 'Set the sector match false when the target is in an adjacent category or the target sector is unknown.' : 'Set the sector match false when the article is about an adjacent category or only mentions the sector incidentally.'}
 - One-line reason must be brief and specific.
 - Keep the output valid JSON only.
 
-Thesis: ${thesis}
-Sector: ${sector}
+User's exact subject: ${thesis}
+Coarse sector bucket (context only; never broaden the subject): ${sector}
 Geography: ${geography}
-Raw query: ${rawQuery}
+Exact product/topic terms: ${rawQuery}
 
 Items:
 ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), ...item })), null, 2)}`
 
-  try {
-    const raw = (await timed('relevance', () => generateContent(prompt, MODELS.relevance, 'relevance'))).trim()
-    const parsed = JSON.parse(raw.includes('```') ? raw.split('```').find(block => block.trim().startsWith('{') || block.trim().startsWith('[')) ?? raw : raw) as { items?: Array<{ key: string; title: string; is_sector_match?: boolean; is_geography_match?: boolean; confidence?: number; reason?: string }> }
+  return withRelevanceFallback(async () => {
+    const raw = (await timed('relevance', () => generateRelevanceContent(prompt, MODELS.relevance))).trim()
+    const parsed = JSON.parse(raw.includes('```') ? raw.split('```').find(block => block.trim().startsWith('{') || block.trim().startsWith('[')) ?? raw : raw) as { items?: Array<{ key: string; title: string; is_sector_match?: boolean; is_geography_match?: boolean; target_geography?: string; target_sector?: string; confidence?: number; reason?: string }> }
     const result = new Map<string, ItemRelevanceResult>()
     for (const item of parsed.items ?? []) {
       const key = item.key || item.title
@@ -525,17 +534,54 @@ ${JSON.stringify(items.map((item, index) => ({ key: item.url || String(index), .
         is_sector_match: Boolean(item.is_sector_match),
         is_geography_match: Boolean(item.is_geography_match),
         confidence: Number(item.confidence ?? 0),
-        reason: item.reason ?? 'No structured reason returned.'
+        reason: item.reason ?? 'No structured reason returned.',
+        target_geography: item.target_geography,
+        target_sector: item.target_sector,
+        producer: 'llm' as const,
       }
+      if (mode === 'deal') {
+        const topicTerms = rawQuery.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(term => term.length > 2 && !GEO_STOP_TERMS.has(term))
+        const targetText = inferDealTargetText(item.title ?? '') ?? item.title ?? ''
+        const normalizedTarget = targetText.toLowerCase()
+        if (topicTerms.length && !topicTerms.some(term => normalizedTarget.includes(term))) {
+          relevance.is_sector_match = false
+          relevance.confidence = 0
+          relevance.reason = 'The target headline does not mention the requested topic; excluded despite a broad bucket match.'
+        }
+      }
+      if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(item.title ?? '')) console.info('[relevance-diagnostic]', JSON.stringify({ title: item.title, sector_match: relevance.is_sector_match, geography_match: relevance.is_geography_match, confidence: relevance.confidence, reason: relevance.reason, producer: relevance.producer, rawQuery }))
       result.set(key, relevance)
     }
     return result
-  } catch {
-    return new Map(items.map(item => [item.url || item.title, heuristicItemRelevance(item.title, item.url || item.title, sector, geography, rawQuery)]))
+  }, (error: unknown) => {
+    console.warn('[relevance] model unavailable', JSON.stringify({ mode, rawQuery, error: error instanceof Error ? error.message : String(error) }))
+    if (currentTimer()) currentTimer()!.flags.relevance_degraded = true
+    const fallback = buildHeuristicRelevanceMap(items, sector, geography, rawQuery, mode)
+    for (const result of fallback.values()) {
+      if (/dangote|nedbank|ncba|access holdings|national bank of kenya|de la rue/i.test(result.title)) console.info('[relevance-diagnostic]', JSON.stringify({ title: result.title, sector_match: result.is_sector_match, geography_match: result.is_geography_match, confidence: result.confidence, reason: result.reason, producer: result.producer, rawQuery }))
+    }
+    return fallback
+  })
+}
+
+async function assessRelevanceInChunks(
+  items: Array<{ title: string; url: string }>, thesis: string, sector: string, geography: string, rawQuery: string,
+): Promise<Map<string, ItemRelevanceResult>> {
+  const result = new Map<string, ItemRelevanceResult>()
+  const { RELEVANCE_BATCH_SIZE, RELEVANCE_BATCH_CONCURRENCY } = ANALYSIS_RULES
+  const chunks = Array.from({ length: Math.ceil(items.length / RELEVANCE_BATCH_SIZE) }, (_, index) => items.slice(index * RELEVANCE_BATCH_SIZE, (index + 1) * RELEVANCE_BATCH_SIZE))
+  for (let index = 0; index < chunks.length; index += RELEVANCE_BATCH_CONCURRENCY) {
+    const batch = await Promise.all(chunks.slice(index, index + RELEVANCE_BATCH_CONCURRENCY).map(chunk => assessRelevanceBatch(chunk, thesis, sector, geography, rawQuery)))
+    for (const map of batch) for (const [key, value] of map) result.set(key, value)
   }
+  return result
 }
 
 const GEO_ALIASES: Record<string, string[]> = {
+  'United Arab Emirates': ['united arab emirates', 'uae', 'emirates', 'dubai', 'abu dhabi'],
+  'Taiwan': ['taiwan', 'taiwanese'], 'Canada': ['canada', 'canadian'],
+  'Saudi Arabia': ['saudi arabia', 'saudi', 'ksa'], 'Singapore': ['singapore', 'singaporean'],
+  'Israel': ['israel', 'israeli'], 'Qatar': ['qatar', 'qatari'],
   'United States': ['us', 'u.s.', 'united states', 'america', 'american'],
   'India': ['india', 'indian'],
   'United Kingdom': ['uk', 'u.k.', 'britain', 'british', 'england'],
@@ -543,6 +589,9 @@ const GEO_ALIASES: Record<string, string[]> = {
   'France': ['france', 'french'],
   'Southeast Asia': ['southeast asia', 'sea', 'asean', 'singapore', 'indonesia', 'thailand', 'vietnam', 'malaysia', 'philippines'],
   'Middle East': ['middle east', 'mena', 'gulf', 'uae', 'dubai', 'abu dhabi', 'emirates', 'gcc', 'saudi', 'qatar', 'kuwait', 'bahrain', 'oman'],
+  'Asia Pacific': ['asia pacific', 'apac', 'india', 'china', 'japan', 'taiwan', 'south korea', 'australia', 'new zealand', 'singapore', 'indonesia', 'vietnam', 'thailand', 'malaysia', 'philippines'],
+  'North America': ['north america', 'united states', 'usa', 'us', 'canada', 'mexico'],
+  'Europe': ['europe', 'united kingdom', 'uk', 'germany', 'france', 'ireland', 'spain', 'italy', 'netherlands', 'sweden', 'switzerland', 'poland'],
   'Australia': ['australia', 'australian'],
   'China': ['china', 'chinese'],
   // Emerging / frontier
@@ -595,7 +644,7 @@ async function translateTitles(items: NewsItem[]): Promise<void> {
 Headlines: ${JSON.stringify(titles)}`
 
   try {
-    const raw = (await timed('translate', () => generateContent(prompt, MODELS.translation, 'translation'))).trim()
+    const raw = (await timed('translate', () => generateContent(prompt, MODELS.translation, 'translate'))).trim()
     const cleaned = raw.includes('```') ? raw.split('```')[1].replace(/^json\s*/, '').trim() : raw
     const translated = JSON.parse(cleaned) as string[]
     if (Array.isArray(translated) && translated.length === localItems.length) {
@@ -742,17 +791,17 @@ async function getDealData(geography: string, rawQuery: string, expansion?: { se
   const dealItems = sorted.filter(item =>
     isDealArticle(item.title, geography, rawQuery, item.isLocal, item.url, expandedTerms.topics, geoAliases ?? undefined)
   )
-  const relevanceMap = await assessRelevanceBatch(
+  const relevanceMap = await withTimeout(assessRelevanceInChunks(
     dealItems.map(item => ({ title: item.title, url: item.url })),
     thesis ?? rawQuery,
     expansion?.sector ?? 'Other',
     geography,
     rawQuery,
-  )
+  ), 9_000) ?? new Map<string, ItemRelevanceResult>()
   const relevantDealItems = dealItems.filter(item => {
     const match = relevanceMap.get(item.url) ?? relevanceMap.get(item.title)
-    if (!match) return true
-    return match.is_sector_match && match.is_geography_match && match.confidence >= 0.58
+    if (!match) return false
+    return isCoreDealRelevant(match, expansion?.sector ?? 'Other', geography)
   })
 
   const monthMap = new Map<string, number>()
@@ -793,7 +842,12 @@ async function getDealData(geography: string, rawQuery: string, expansion?: { se
     }))
 
   // Synthesis context: all items for Gemini to reason from (includes translated local articles)
-  const synthesisItems = relevantDealItems.slice(0, 15).map(({ pub: _, isLocal: __, originalTitle: ___, ...rest }) => rest)
+  const synthesisItems = relevantDealItems.slice(0, 15).map(item => ({
+    title: item.title,
+    url: item.url,
+    published_date: item.published_date,
+    source: item.source,
+  }))
   const buyerItems = relevantDealItems
     .filter(item => item.pub >= cutoff90)
     .map(item => ({ title: item.title }))
@@ -802,6 +856,9 @@ async function getDealData(geography: string, rawQuery: string, expansion?: { se
     url: item.url,
     published_date: item.published_date,
     source: item.source,
+    target_geography: relevanceMap.get(item.url)?.target_geography ?? null,
+    target_sector: relevanceMap.get(item.url)?.target_sector ?? null,
+    investor_geography: null,
   }))
 
   return {
@@ -813,8 +870,17 @@ async function getDealData(geography: string, rawQuery: string, expansion?: { se
     count30d,
     count90d,
     countPrior90d,
-    count365d: dealItems.length,
+    count365d: relevantDealItems.length,
   }
+}
+
+function emptyDealData(): Awaited<ReturnType<typeof getDealData>> {
+  const chartData = Array.from({ length: 12 }, (_, index) => {
+    const date = new Date()
+    date.setMonth(date.getMonth() - (11 - index))
+    return { month: date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }), deal_count: 0, partial: index === 0 || index === 11 }
+  })
+  return { chartData, dealTapeItems: [], evidenceItems: [], synthesisItems: [], buyerItems: [], count30d: 0, count90d: 0, countPrior90d: 0, count365d: 0 }
 }
 
 // ── Step 3: Media mention count ────────────────────────────────────────────────
@@ -880,26 +946,35 @@ async function getMediaMentionCount(rawQuery: string, geography: string, sector 
     : HEADLINE_KEYWORDS_GLOBAL
 
   try {
-    const parser = new Parser({ timeout: 5000 })
-    const query = encodeURIComponent(`${rawQuery} M&A acquisition investment`)
-    const url = `https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`
-    const feed = await parser.parseURL(url)
+    const baseQuery = `${rawQuery} M&A acquisition investment`
+    const feedQueries = geography === 'India' ? [
+      baseQuery,
+      `${rawQuery} site:moneycontrol.com`,
+      `${rawQuery} site:livemint.com`,
+      `${rawQuery} site:economictimes.indiatimes.com`,
+      `${rawQuery} site:business-standard.com`,
+    ] : [baseQuery]
+    const laneResults = await Promise.all(feedQueries.map(query => fetchGoogleLane(query)))
+    const combined = dedupeLaneItems(laneResults.flat())
     const cutoff = nDaysAgo(90)
     const cutoff30 = nDaysAgo(30)
-    const eligibleItems = feed.items.filter(item => !!item.link && new Date(item.pubDate ?? 0) >= cutoff)
+    const eligibleItems: { title: string; link: string; pubDate: string; creator: string; guid: string; contentSnippet: string }[] = combined.filter(item => new Date(item.published_date) >= cutoff).map(item => ({
+      title: item.title, link: item.url, pubDate: item.published_date, creator: item.source, guid: item.url, contentSnippet: item.title,
+    }))
     const relevanceMap = await assessRelevanceBatch(
       eligibleItems.map(item => ({ title: item.title ?? '', url: item.link ?? item.guid ?? item.title ?? '' })),
       thesis ?? rawQuery,
       sector,
       geography,
       rawQuery,
+      'mention',
     )
 
     const relevantItems = eligibleItems.filter(item => {
       const key = item.link ?? item.guid ?? item.title ?? ''
       const match = relevanceMap.get(key) ?? relevanceMap.get(item.title ?? '')
-      if (!match) return true
-      return match.is_sector_match && match.is_geography_match && match.confidence >= 0.58
+      if (!match) return false
+      return match.is_sector_match && match.is_geography_match && match.confidence >= 0.68
     })
 
     // Google News RSS links all route through news.google.com — use item.creator
@@ -933,6 +1008,109 @@ async function getMediaMentionCount(rawQuery: string, geography: string, sector 
   } catch {
     return { score: 0, score30d: 0, uniqueSources: 0, sourceNames: [], headlines: [] }
   }
+}
+
+async function fetchGoogleLane(query: string, tag?: string): Promise<LaneItem[]> {
+  try {
+    const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-IN&gl=IN&ceid=IN:en`
+    const response = await fetch(url, { next: { revalidate: 21_600 }, signal: AbortSignal.timeout(6_000) })
+    if (!response.ok) return []
+    const parser = new Parser()
+    const feed = await parser.parseString(await response.text())
+    const cutoff = nDaysAgo(90).getTime()
+    return feed.items.flatMap(item => {
+      const date = item.pubDate ? new Date(item.pubDate) : null
+      if (!item.link || !date || Number.isNaN(date.getTime()) || date.getTime() < cutoff) return []
+      return [{ title: item.title ?? '', url: item.link, published_date: date.toISOString(), source: resolveSourceName(item.creator, item.title ?? '', item.link) || 'Google News RSS', tag }]
+    }).filter(item => item.title)
+  } catch {
+    return []
+  }
+}
+
+async function fetchPibPolicyFeed(rawQuery: string): Promise<LaneItem[]> {
+  try {
+    const response = await fetch('https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=1', {
+      next: { revalidate: 21_600 }, signal: AbortSignal.timeout(6_000),
+    })
+    if (!response.ok) return []
+    const feed = await new Parser().parseString(await response.text())
+    const cutoff = nDaysAgo(90).getTime()
+    const terms = rawQuery.toLowerCase().split(/\s+/).filter(word => word.length > 3)
+    return feed.items.flatMap(item => {
+      const date = item.pubDate ? new Date(item.pubDate) : null
+      const title = item.title ?? ''
+      const text = `${title} ${item.contentSnippet ?? ''}`.toLowerCase()
+      if (!item.link || !date || Number.isNaN(date.getTime()) || date.getTime() < cutoff) return []
+      if (!/defen[cs]e|aerospace|military|armed forces|procurement|indigen|iDEX|budget|FDI/i.test(text)) return []
+      if (terms.length && !terms.some(term => text.includes(term)) && !/defen[cs]e|aerospace|military|armed forces|iDEX/i.test(text)) return []
+      return [{ title, url: item.link, published_date: date.toISOString(), source: 'Press Information Bureau' }]
+    })
+  } catch { return [] }
+}
+
+async function getPublicResearchLanes(rawQuery: string, geography: string) {
+  if (geography !== 'India') return { policyItems: [] as LaneItem[], filingItems: [] as LaneItem[], startupItems: [] as LaneItem[] }
+  const policyQuery = `site:pib.gov.in OR site:mod.gov.in OR site:ddpmod.gov.in ${rawQuery} (defence OR defense OR aerospace OR procurement OR indigenisation OR budget OR FDI OR iDEX)`
+  const filingQuery = `(site:nseindia.com OR site:bseindia.com OR site:nsearchives.nseindia.com) ${rawQuery} (order win OR acquisition OR fundraise OR capacity expansion OR corporate announcement)`
+  const startupQuery = `(site:entrackr.com OR site:inc42.com OR site:yourstory.com) ${rawQuery} (funding OR raises OR investment OR acquisition)`
+  const [policyNews, pib, filings, startup, nseFilings] = await Promise.all([
+    fetchGoogleLane(policyQuery), fetchPibPolicyFeed(rawQuery), fetchGoogleLane(filingQuery, 'Filing'), fetchGoogleLane(startupQuery),
+    (async () => {
+      try {
+        const response = await fetch('https://archives.nseindia.com/content/RSS/Online_announcements.xml', { next: { revalidate: 21_600 }, signal: AbortSignal.timeout(6_000) })
+        if (!response.ok) return [] as LaneItem[]
+        const feed = await new Parser().parseString(await response.text())
+        const cutoff = nDaysAgo(90).getTime()
+        const terms = rawQuery.toLowerCase().split(/\s+/).filter(word => word.length > 3)
+        return feed.items.flatMap(item => {
+          const date = item.pubDate ? new Date(item.pubDate) : null
+          const title = item.title ?? ''
+          if (!item.link || !date || Number.isNaN(date.getTime()) || date.getTime() < cutoff) return []
+          if (terms.length && !terms.some(term => title.toLowerCase().includes(term))) return []
+          return [{ title, url: item.link, published_date: date.toISOString(), source: 'NSE Corporate Announcements', tag: 'Filing' }]
+        })
+      } catch { return [] as LaneItem[] }
+    })(),
+  ])
+  const policy = [...pib, ...policyNews]
+  const category = (title: string) => /budget|capital outlay/i.test(title) ? 'Budget'
+    : /indigen|domestic|local manufacturing/i.test(title) ? 'Indigenisation'
+      : /FDI|foreign investment|regulation/i.test(title) ? 'FDI/Regulation'
+        : /export/i.test(title) ? 'Exports' : 'Procurement'
+  return {
+    policyItems: dedupeLaneItems(policy).map(item => ({ ...item, tag: category(item.title) })),
+    filingItems: dedupeLaneItems([...nseFilings, ...filings]).map(item => ({ ...item, tag: 'Filing' })),
+    startupItems: dedupeLaneItems(startup),
+  }
+}
+
+function dedupeLaneItems(items: LaneItem[]): LaneItem[] {
+  const seen = new Set<string>()
+  return items.filter(item => {
+    const key = item.url.toLowerCase().replace(/[?#].*$/, '')
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+function sameStartupDeal(candidate: LaneItem, tracked: { title: string; published_date: string; url?: string }[]): boolean {
+  const amount = (text: string) => text.match(/(?:₹|\$|€|£|\bINR\b|\bUSD\b)\s?([\d,.]+)\s?(million|mn|m|billion|bn|crore|cr)?/i)?.[0]?.toLowerCase().replace(/\s+/g, '') ?? null
+  const company = (text: string) => text.split(/\b(?:raises?|raised|secures?|secured|closes?|closed|funding|series [a-f])\b/i)[0]
+    .toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(word => word.length > 3).slice(0, 4)
+  const candidateDate = Date.parse(candidate.published_date)
+  const candidateAmount = amount(candidate.title)
+  const candidateCompany = company(candidate.title)
+  return tracked.some(item => {
+    if (item.url && item.url === candidate.url) return true
+    const date = Date.parse(item.published_date)
+    const days = Math.abs(candidateDate - date) / 86_400_000
+    const trackedAmount = amount(item.title)
+    const trackedCompany = company(item.title)
+    const common = candidateCompany.filter(token => trackedCompany.includes(token))
+    return days <= 7 && candidateAmount != null && candidateAmount === trackedAmount && common.length > 0
+  })
 }
 
 // ── Step 4: Maturity-aware consensus score ─────────────────────────────────────
@@ -1018,7 +1196,7 @@ function calculateConsensusScore(
 
 // ── Step 4b: Thematic stage ────────────────────────────────────────────────────
 
-type ThematicStage = 'Exploratory' | 'Emerging' | 'Consensus' | 'Crowded' | 'Exhausted' | 'Insufficient data'
+type ThematicStage = 'Directional' | 'Exploratory' | 'Emerging' | 'Consensus' | 'Crowded' | 'Exhausted' | 'Insufficient data'
 
 function calculateThematicStage(
   consensusState: string,
@@ -1026,8 +1204,11 @@ function calculateThematicStage(
   mediaCount90d: number,
   hasPriorPeak: boolean,
 ): { stage: ThematicStage; meaning: string } {
-  if (count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE) {
+  if (count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_DIRECTIONAL) {
     return { stage: 'Insufficient data', meaning: 'Not enough tracked data to place this thesis.' }
+  }
+  if (count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE) {
+    return { stage: 'Directional', meaning: 'More than one tracked deal points to an early direction, but the sample is too small to call a market-wide trend.' }
   }
   if ((consensusState === 'COOLING' || consensusState === 'NARRATIVE') && hasPriorPeak) {
     return { stage: 'Exhausted', meaning: 'Narrative is detaching from capital — the theme has peaked and is repricing.' }
@@ -1128,6 +1309,7 @@ function calculateSignalAssessment(params: {
 async function generatePremiaRead(params: {
   userInput: string
   sector: string
+  searchTopic: string
   geography: string
   consensusState: string
   signalAssessment: SignalAssessment
@@ -1142,77 +1324,70 @@ async function generatePremiaRead(params: {
   maturity: Maturity
   signalTier: string
   confidencePercent: number
+  headlines?: string[]
+  count365d?: number
 }): Promise<string> {
-  const prompt = `Write a "Premia Read" — a one-paragraph house view for an institutional reader who will act on this in the next 48 hours.
+  const focus = params.searchTopic || params.sector
+  const canonicalRead = () => buildThinDataPremiaRead({
+    query: { sector: focus, geography: params.geography },
+    counts: { core90d: params.count90d, core12m: params.count365d ?? params.count90d },
+    rules: ANALYSIS_RULES,
+    classification: {
+      direction: params.count90d >= ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL
+        ? 'Directional'
+        : (params.count365d ?? params.count90d) > 0 ? 'Early signal (limited data)' : 'Insufficient Data',
+    },
+  })
+  const prompt = `Write the Premia Read for a sector analysis page in exactly two plain-language sentences and no more than 70 words.
 
-This is NOT a summary of the data. It is an interpretation. Answer the question that matters: given these signals, what is actually happening here, and what does it tell someone trying to understand the state of this theme?
-
-Start with a concise sector view grounded in background knowledge. End with exactly one coverage caveat sentence. Thin tracked data lowers confidence only; it never removes sector context.
-
-You must answer at least two of these (the ones the data speaks to):
-- Is capital moving before narrative, or is narrative outpacing capital?
-- Is this early institutional positioning or late-stage consensus crowding?
-- Is the theme structurally durable or temporarily fashionable?
-- Is sparse data here informative — and in which direction?
-- What does the narrative velocity tell us about the timing of consensus formation?
+Sentence 1: give the verdict and core evidence with the requested sector and geography scope, including deal counts for the last 90 days and last 12 months. Phrase them as "N deals", not "N tracked deals". Sentence 2: explain why this classification follows from those counts and the 90-day directional threshold. No opener, filler, adjacent candidates, regional deals, or context-item counts; those belong in Evidence and Context.
 
 Rules:
-- State one view. Do not write "one reading is X, alternatively Y"; pick the more probable reading given the data.
-- State the single biggest risk to that view in one sentence.
-- When signal tier is insufficient, do not make a claim about tracked activity beyond the supplied counts. Start with: "Here is the sector landscape. Our tracked sources show limited deal activity, so we are not calling a stage."
-- If signal tier is partial, use hedged language like "early data suggests" or "so far".
-- Always summarize the sector context first, then state the data-coverage caveat in the final sentence.
-- Never let a confidence caveat coexist with a strong claim. If the caveat is true, downgrade the claim to match it.
-- Absence of tracked deals is a coverage limitation, not evidence of low market activity; never infer disinterest, a frozen market, or a concluded cycle from sparse data.
-- Cite the actual sourcing gap when relevant. If source coverage is thin, say "our narrative-tracking coverage is thin here" rather than implying a market-level information asymmetry.
-- Maximum 120 words.
-- Take a definitive stance. No vague neutrality.
-- Probabilistic where genuine uncertainty exists, but do not hide behind uncertainty.
-- No recommendations ("investors should", "this represents an opportunity").
-- Banned phrases: "it is worth noting", "it is important to consider", "robust", "landscape", "ecosystem", "transformative", "stakeholders", "well-positioned", "it remains to be seen", "this underscores", "this highlights".
-- 2–4 sentences. One idea per sentence. Present tense. Strong nouns.
+- Use only supplied tracked facts and headlines; do not add generic sector context or invent deal details.
+- With fewer than two tracked deals in the last 90 days, describe only observed items and do not infer a trend or assign a stage. Avoid "emerging theme", "early capital positioning", "durable", "institutional-led growth", and "suggests momentum".
+- Never conflict with the supplied classification or confuse product customers with M&A acquirers/investors.
+- Limited coverage means the sample may be incomplete, not that market activity is absent.
+- Every number in the read must be one of the supplied Analysis.counts window values or the Analysis.rules directional threshold. Do not introduce any other numeric figure.
+- Do not say deal flow leads media when mentions exceed deals, or that media leads deal flow when deals exceed mentions.
+- No recommendations, unsupported risks, or generic sector context. Banned filler: "it is worth noting", "robust", "landscape", "ecosystem", "transformative", "stakeholders", "well-positioned", "this underscores", "this highlights".
 
 Data:
-- Thesis: ${params.userInput}
-- Sector: ${params.sector}
+- Requested sector or niche: ${focus}
+- Broad classification category: ${params.sector}
 - Geography: ${params.geography}
-- Signal: ${params.consensusState}
-- Confidence badge: ${params.signalAssessment.badge}
-- Composite confidence: ${params.signalAssessment.confidence}
-- Thematic stage: ${params.thematicStage}
-- Narrative velocity: ${params.narrativeVelocityLabel}
-- Deals (90d): ${params.count90d} · Media mentions (90d): ${params.mediaCount90d}
-- Signal gap direction: ${gapDirectionLabel({ deals: params.count90d, media: params.mediaCount90d })}. Your view must agree with this direction: never say capital is moving ahead of the narrative when media mentions exceed deals, and never say narrative is outpacing capital when deals exceed media mentions.
-- Signal tier (controls how strong a claim may be): ${params.signalTier}
-- Independent sources tracked: ${params.sourceCount}
-- Tracked items: ${params.dataVolume}
-- Signal clarity: ${params.signalClarityScore}/100
-- Capital-to-narrative ratio: ${params.velocityRatio.toFixed(2)}x
-- Sector maturity: ${params.maturity}
-- Signal tier: ${params.signalTier}
-- Confidence percent: ${params.confidencePercent}%
+- Classification: ${params.count90d >= ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL ? 'Directional' : (params.count365d ?? params.count90d) > 0 ? 'Early signal (limited data)' : 'Insufficient Data'}
+- Analysis.counts.core90d: ${params.count90d}
+- Analysis.counts.core12m: ${params.count365d ?? params.count90d}
+- Analysis.rules.MIN_CORE_DEALS_FOR_DIRECTIONAL: ${ANALYSIS_RULES.MIN_CORE_DEALS_FOR_DIRECTIONAL}
 
 Return only one paragraph. No headers, no labels, no preamble.`
 
-  try {
-    const text = (await timed('premia_read', () => generateContent(prompt, MODELS.premiaRead, 'premia_read'))).trim()
-    const contradiction = premiaReadGapContradiction(text, { deals: params.count90d, media: params.mediaCount90d })
-    if (contradiction) {
-      console.warn('[premia_read] rejected: contradicts signal gap', contradiction)
-      throw new Error('Contradicts signal gap')
+  let validationFailure = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const retryInstruction = attempt ? `\nCONSISTENCY CHECK FAILURE: ${validationFailure}. Regenerate once, correcting this issue exactly.` : ''
+      const text = (await timed('premia_read', () => generateContent(`${prompt}${retryInstruction}`, MODELS.premiaRead, 'premia_read'))).trim()
+      const contradiction = premiaReadGapContradiction(text, { deals: params.count90d, media: params.mediaCount90d })
+      const tone = premiaReadToneViolation(text, {
+        tier: params.signalTier,
+        headlines: params.headlines ?? [],
+        consensusState: params.consensusState,
+        count90d: params.count90d,
+      })
+      const structure = premiaReadStructureViolation(text, { count90d: params.count90d })
+      validationFailure = contradiction ? `contradicts the deal/media counts (${contradiction})`
+        : tone ? `overstates or conflicts with thin evidence (${tone})`
+          : structure ?? validateNarrativeCounts(text, { core90d: params.count90d, core12m: params.count365d ?? params.count90d }, ANALYSIS_RULES, [params.sector, params.geography]).failures[0] ?? (text.length <= 60 ? 'the read is too short' : '')
+      if (!validationFailure) return text
+      console.warn('[premia_read] consistency check failed:', validationFailure)
+    } catch (error) {
+      validationFailure = error instanceof Error ? error.message : 'generation failed'
+      console.warn('[premia_read] generation attempt failed:', validationFailure)
+      if (attempt === 1) break
     }
-    if (text.length > 60 && !(params.signalTier === 'insufficient' && /disinterest|frozen|concluded cycle|\bcooling\b|\bexhausted\b|\bquiet\b/i.test(text))) return text
-    throw new Error('Too short')
-  } catch {
-    const fallbacks: Record<ThematicStage, string> = {
-      'Exploratory': `The sample is too thin to call institutional positioning: ${params.count90d} deals, ${params.mediaCount90d} media mentions, and ${params.sourceCount} source(s) tracked. Risk: our coverage may be missing local or private-market activity.`,
-      'Emerging': `Deal activity is ahead of tracked media, but the read is directional at ${params.sourceCount} sources and ${params.dataVolume} tracked items. Risk: the gap may reflect our narrative-tracking coverage rather than a true market information edge.`,
-      'Consensus': 'The theme is widely understood and priced into the attention of most active participants. Information asymmetry is limited — edge comes from depth of analysis within the theme, not from discovering it.',
-      'Crowded': 'Narrative has outrun capital deployment at a significant margin. The gap between coverage and confirmed transactions suggests saturation rather than undiscovered signal.',
-      'Exhausted': 'Activity is declining in a context where narrative is still present. The theme appears to be repricing from peak enthusiasm — capital is not following the commentary.',
-      'Insufficient data': `Here is the sector landscape. Our tracked sources show limited deal activity, so we are not calling a stage. Background knowledge frames ${params.sector} in ${params.geography} through local buyers, regulators and funding routes; named participants and rules are unverified. Our ${params.count90d}-deal, ${params.mediaCount90d}-mention sample from ${params.sourceCount} source${params.sourceCount === 1 ? '' : 's'} cannot support a stage call.`,
-    }
-    return fallbacks[params.thematicStage]
+  }
+  {
+    return canonicalRead()
   }
 }
 
@@ -1228,31 +1403,70 @@ async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined>
   }
 }
 
+function filterMarketContextByScope(market: Awaited<ReturnType<typeof getMarketContext>>, sector: string, geography: string, searchTopic = '') {
+  if (!market) return null
+  const relevantSources = (market.research_sources ?? []).filter(source => relevanceScore(source.title, source.content, sector, geography, searchTopic).accepted)
+  const sourceUrls = new Set(relevantSources.map(source => source.url))
+  const scopedField = <T extends { source_url: string | null }>(field: T) => field.source_url && sourceUrls.has(field.source_url)
+    ? field
+    : { ...field, value: null, source_name: null, source_url: null }
+  const keyInsightIsRelevant = Boolean(market.key_insight && relevanceScore(market.key_insight, '', sector, geography, searchTopic).accepted)
+  return {
+    ...market,
+    market_size: {
+      ...scopedField(market.market_size),
+      publication_date: relevantSources.find(source => source.url === market.market_size.source_url)?.date ?? null,
+    },
+    cagr: {
+      ...scopedField(market.cagr),
+      publication_date: relevantSources.find(source => source.url === market.cagr.source_url)?.date ?? null,
+    },
+    ev_revenue: scopedField(market.ev_revenue),
+    ev_ebitda: scopedField(market.ev_ebitda),
+    key_insight: keyInsightIsRelevant ? market.key_insight : null,
+    research_sources: relevantSources,
+  }
+}
+
 export async function POST(req: NextRequest) {
   const timer = new StageTimer()
   try {
     return await runWithTimer(timer, () => handleAnalyse(req))
   } finally {
+    timer.logGeminiSummary()
     console.log('[analyse-timing]', JSON.stringify(timer.summary()))
   }
 }
 
 async function handleAnalyse(req: NextRequest) {
   try {
-    const { thesis, skipThesis } = await req.json()
+    const startedAt = Date.now()
+    const budget = makeBudget(startedAt)
+    const { thesis } = await req.json()
     if (!thesis?.trim()) {
       return NextResponse.json({ error: 'thesis is required' }, { status: 400 })
     }
 
     // Step 1: parse thesis
     let sector = 'Other', geography = 'Other', raw_query = thesis
+    let parsedQuery = parseAnalysisQuery(thesis)
     try {
-      const parsed = await parseThesis(thesis)
-      sector = parsed.sector
-      geography = parsed.geography
-      raw_query = parsed.raw_query
+      const parsed = await withTimeout(parseThesis(thesis), budget(5_000))
+      if (parsed) {
+        parsedQuery = parsed
+        sector = parsed.sector
+        geography = parsed.geography
+        raw_query = parsed.raw_query
+      } else {
+        sector = parsedQuery.sector
+        geography = parsedQuery.geography
+        raw_query = parsedQuery.raw_query || thesis.slice(0, 60)
+      }
     } catch {
-      raw_query = thesis.slice(0, 60)
+      // A provider failure must not erase terms already resolved by the local parser.
+      sector = parsedQuery.sector
+      geography = parsedQuery.geography
+      raw_query = parsedQuery.raw_query || thesis.slice(0, 60)
     }
     if (sector === 'Other' && /\b(defen[cs]e|aerospace)\b/i.test(thesis)) {
       sector = 'Defence & Aerospace'
@@ -1266,68 +1480,117 @@ async function handleAnalyse(req: NextRequest) {
       ? 'Dubai, UAE'
       : /\babu dhabi\b/i.test(thesis) ? 'Abu Dhabi, UAE' : null
     const reportGeography = explicitUaeCity ?? (geography === 'Other' ? 'Global (no geography specified)' : geography)
+    parsedQuery = { ...parsedQuery, sector, geography, scope: sector !== 'Other' && geography !== 'Other' ? 'sector-geography' : sector !== 'Other' ? 'sector-only' : geography !== 'Other' ? 'geography-only' : 'unresolved' }
     const benchmarkGeography = explicitUaeCity
       ? 'UAE'
-      : geography === 'Other' ? 'Global' : geography
+      : /\b(?:uae|united arab emirates)\b/i.test(thesis) ? 'United Arab Emirates'
+        : geography === 'Other' ? 'Global' : geography
 
     // Steps 1b + role-separated stored signal data + market context in parallel
     // The research prefetch is awaited (own 15 s cap, errors swallowed) so its cache write finishes before the response ends.
-    const [maturityResult, storedSignalData, fallbackDealData, fallbackMediaData, marketContext] = await Promise.all([
-      timed('maturity_total', () => classifyMaturity(thesis, sector, geography)),
-      timed('stored_data', () => getStoredSignalData(sector, geography, raw_query)),
-      timed('deal_fetch', () => getDealData(geography, raw_query, undefined, thesis)),
-      timed('media_count', () => getMediaMentionCount(raw_query, geography, sector, thesis)),
-      timed('market_context', () => getMarketContext(sector, benchmarkGeography, raw_query)),
-      skipThesis === true ? timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), 15_000)) : Promise.resolve(undefined),
-    ]).then(r => r.slice(0, 5) as [Awaited<ReturnType<typeof classifyMaturity>>, Awaited<ReturnType<typeof getStoredSignalData>>, Awaited<ReturnType<typeof getDealData>>, Awaited<ReturnType<typeof getMediaMentionCount>>, Awaited<ReturnType<typeof getMarketContext>>])
-    let dealData = storedSignalData?.dealData ?? fallbackDealData
+    const [maturityResult, storedSignalData, fallbackDealData, fallbackMediaData, marketContext, publicLanes] = await Promise.all([
+      timed('maturity_total', async () => await withTimeout(classifyMaturity(thesis, sector, geography), budget(8_000)) ?? { maturity: 'NASCENT' as Maturity, reason: 'Maturity context timed out; classification uses tracked evidence.' }),
+      timed('stored_data', () => withTimeout(getStoredSignalData(sector, geography, raw_query), budget(12_000))),
+      timed('deal_fetch', async () => await withTimeout(getDealData(geography, raw_query, undefined, thesis), budget(14_000)) ?? emptyDealData()),
+      timed('media_count', async () => await withTimeout(getMediaMentionCount(raw_query, geography, sector, thesis), budget(10_000)) ?? { score: 0, score30d: 0, uniqueSources: 0, sourceNames: [], headlines: [] }),
+      timed('market_context', () => withTimeout(getMarketContext(sector, benchmarkGeography, raw_query), budget(12_000))),
+      timed('public_lanes', async () => await withTimeout(getPublicResearchLanes(raw_query, geography), budget(10_000)) ?? { policyItems: [], filingItems: [], startupItems: [] }),
+      timed('research_prefetch', () => withTimeout(prefetchSectorResearch(sector, reportGeography), budget(12_000))),
+    ]).then(r => r.slice(0, 6) as [Awaited<ReturnType<typeof classifyMaturity>>, Awaited<ReturnType<typeof getStoredSignalData>>, Awaited<ReturnType<typeof getDealData>>, Awaited<ReturnType<typeof getMediaMentionCount>>, Awaited<ReturnType<typeof getMarketContext>>, Awaited<ReturnType<typeof getPublicResearchLanes>>])
+    const scopedMarketContext = filterMarketContextByScope(marketContext, sector, geography, raw_query)
+    // Prefer the richer of the stored and live query-specific deal sets. A
+    // stored media match must not mask deals found by the live search.
+    const dealData = storedSignalData?.dealData && storedSignalData.dealData.count90d >= fallbackDealData.count90d
+      ? storedSignalData.dealData
+      : fallbackDealData
+    let widenedDealData: Awaited<ReturnType<typeof getDealData>> | null = null
+    let regionalDealData: Awaited<ReturnType<typeof getDealData>> | null = null
     let expansionDescription: string | null = null
-    const initialSourceNames = storedSignalData?.confidenceMetadata.source_names ??
-      [
-        ...(dealData.synthesisItems as { source?: string }[]).flatMap(item => (item.source ?? '').split(',').map(source => source.trim()).filter(Boolean)),
-        ...(storedSignalData?.mediaData.sourceNames ?? fallbackMediaData.sourceNames),
-      ]
+    const initialSourceNames = [
+      ...(dealData.dealTapeItems as { source?: string }[]).flatMap(item => (item.source ?? '').split(',').map(source => source.trim()).filter(Boolean)),
+      ...(storedSignalData?.mediaData.sourceNames ?? []),
+      ...fallbackMediaData.sourceNames,
+    ]
     const initialSourceCount = new Set(initialSourceNames).size
     let expansionTimedOut = false
-    if (dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE || initialSourceCount < SIGNAL_THRESHOLDS.MIN_SOURCES_FOR_STAGE) {
-      // Capped at 8 s: on timeout the first fetch's data is used unchanged.
-      const expandedDealData = await timed('expansion_rerun', () => withTimeout(getDealData(geography, raw_query, { sector }, thesis), 8_000))
+    const trackedBeforeStartup = dealData.dealTapeItems.map(item => ({ title: item.title, published_date: item.published_date, url: item.url }))
+    const dealLaneCandidates = [
+      ...publicLanes.startupItems.map(item => ({ ...item, tag: 'Startup tracker' })),
+      ...publicLanes.filingItems.map(item => ({ ...item, tag: 'Filing' })),
+    ].filter(item => hasDealTransactionPhrase(item.title) && !dealExclusionReason(item.title, item.source, item.source))
+    const needsExpansion = dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE || initialSourceCount < SIGNAL_THRESHOLDS.MIN_SOURCES_FOR_STAGE
+    const parentRegion = dealData.count90d < SIGNAL_THRESHOLDS.MIN_DEALS_FOR_DIRECTIONAL ? parentGeography(geography) : null
+    const [expandedDealData, regionalResult, laneRelevanceResult] = await Promise.all([
+      needsExpansion ? timed('expansion_rerun', () => withTimeout(getDealData(geography, raw_query, { sector }, thesis), budget(8_000))) : Promise.resolve(undefined),
+      parentRegion ? timed('regional_deal_widening', () => withTimeout(getDealData(parentRegion, raw_query, { sector }, thesis), budget(8_000))) : Promise.resolve(undefined),
+      dealLaneCandidates.length ? timed('lane_relevance', () => withTimeout(assessRelevanceInChunks(dealLaneCandidates.map(item => ({ title: item.title, url: item.url })), thesis, sector, geography, raw_query), budget(6_000))) : Promise.resolve(undefined),
+    ])
+    if (needsExpansion) {
       if (!expandedDealData) {
         expansionTimedOut = true
         const t = currentTimer()
         if (t) t.flags.expansion_timed_out = true
       } else {
-        expansionDescription = geography === 'Middle East'
-          ? `Expanded sector terms and geography from ${geography} to Dubai, UAE and GCC; checked a 12-month window.`
-          : geography === 'Other'
-            ? 'Expanded sector terms and ran multiple global-query variants; checked a 12-month window.'
-            : `Expanded sector terms for ${geography}; checked a 12-month window.`
-        if (
-          expandedDealData.count90d > dealData.count90d ||
-          (expandedDealData.count90d === dealData.count90d && expandedDealData.count365d > dealData.count365d)
-        ) {
-          dealData = expandedDealData
-        }
+        widenedDealData = expandedDealData
+        expansionDescription = `Widened sector search; ${expandedDealData.count365d} additional-scope deal candidates checked over 12 months. Exact-scope counts remain unchanged.`
       }
     }
-    const { chartData, dealTapeItems, evidenceItems, synthesisItems, buyerItems, count30d, count90d, countPrior90d, count365d } = dealData
-    const {
-      score: mediaCount90d,
-      score30d: mediaCount30d,
-      uniqueSources: mediaUniqueSources,
-      sourceNames: mediaSourceNames,
-      headlines: newsHeadlines,
-    } = storedSignalData?.mediaData ?? fallbackMediaData
-    const confidenceMetadata = storedSignalData?.confidenceMetadata ?? {
-      distinct_deal_source_count: new Set(
-        (synthesisItems as { source?: string }[]).flatMap(item => (item.source ?? '').split(',').map(source => source.trim()).filter(Boolean))
-      ).size,
+    regionalDealData = regionalResult ?? null
+    const laneRelevance = laneRelevanceResult ?? new Map<string, ItemRelevanceResult>()
+    const additions = dealLaneCandidates.filter(item => {
+      const match = laneRelevance.get(item.url) ?? laneRelevance.get(item.title)
+      if (!match) return false
+      return isCoreDealRelevant(match, sector, geography) &&
+        !sameStartupDeal(item, [...trackedBeforeStartup, ...dealLaneCandidates.slice(0, dealLaneCandidates.indexOf(item))])
+    })
+      .map(item => ({ ...item, source: item.source || 'Public source lane' }))
+    if (additions.length) {
+      const addedDates = additions.map(item => new Date(item.published_date))
+      const add30 = addedDates.filter(date => date >= nDaysAgo(30)).length
+      Object.assign(dealData, {
+        dealTapeItems: [...dealData.dealTapeItems, ...additions].sort((a, b) => b.published_date.localeCompare(a.published_date)),
+        count30d: dealData.count30d + add30,
+        count90d: dealData.count90d + additions.length,
+        count365d: dealData.count365d + additions.length,
+        chartData: dealData.chartData.map(point => {
+          const month = new Date(`${point.month} 1`)
+          const added = addedDates.filter(date => date.getFullYear() === month.getFullYear() && date.getMonth() === month.getMonth()).length
+          return { ...point, deal_count: point.deal_count + added }
+        }),
+        evidenceItems: [...additions.map(item => ({ ...item, isTranslated: false })), ...dealData.evidenceItems].slice(0, 5),
+        synthesisItems: [...additions, ...dealData.synthesisItems].slice(0, 15),
+        buyerItems: [...dealData.buyerItems, ...additions.map(item => ({ title: item.title }))],
+      })
+    }
+    const startupItemsDeduped = publicLanes.startupItems.filter(item => !sameStartupDeal(item, [...trackedBeforeStartup, ...additions]))
+    const trackedForContext = dealData.dealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source }))
+    const sectorContextPromise = timed('sector_context', () => withTimeout(getSectorContext({
+      sector, geography: reportGeography, query: `${thesis} ${raw_query}`, market: scopedMarketContext,
+      trackedDeals: trackedForContext,
+      regionalDeals: (regionalDealData?.dealTapeItems ?? []).filter(item => !dealData.dealTapeItems.some(core => core.url === item.url)).map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
+      policyItems: publicLanes.policyItems, filingItems: publicLanes.filingItems, startupItems: startupItemsDeduped,
+    }), budget(12_000, 4_000)))
+    const { chartData, dealTapeItems, evidenceItems, synthesisItems, count30d, count90d, countPrior90d, count365d } = dealData
+    const storedParties = new Map((storedSignalData?.dealData.dealTapeItems ?? []).map(item => [item.url, item]))
+    const enrichedDealTapeItems = dealTapeItems.map(item => {
+      const party = storedParties.get(item.url) as { buyer_name?: string | null; target_name?: string | null } | undefined
+      return { ...item, buyer_name: party?.buyer_name ?? null, target_name: party?.target_name ?? null }
+    })
+    // Merge stored feed coverage with the live RSS query. Empty cached data
+    // must not mask fresh mentions, and overlapping publishers count once.
+    const storedMedia = storedSignalData?.mediaData
+    const mediaSourceNames = Array.from(new Set([...(storedMedia?.sourceNames ?? []), ...fallbackMediaData.sourceNames]))
+    const mediaCount90d = Math.max(storedMedia?.score ?? 0, fallbackMediaData.score)
+    const mediaCount30d = Math.max(storedMedia?.score30d ?? 0, fallbackMediaData.score30d)
+    const mediaUniqueSources = mediaSourceNames.length
+    const dealSourceNames = new Set(
+      (dealTapeItems as { source?: string }[]).flatMap(item => (item.source ?? '').split(',').map(source => source.trim()).filter(Boolean))
+    )
+    const confidenceMetadata = {
+      distinct_deal_source_count: dealSourceNames.size,
       distinct_narrative_source_count: mediaUniqueSources,
-      source_names: [
-        ...(synthesisItems as { source?: string }[]).flatMap(item => (item.source ?? '').split(',').map(source => source.trim()).filter(Boolean)),
-        ...mediaSourceNames,
-      ],
-      feed_health_summary: [],
+      source_names: Array.from(new Set(Array.from(dealSourceNames).concat(mediaSourceNames))),
+      feed_health_summary: storedSignalData?.confidenceMetadata.feed_health_summary ?? [],
     }
 
 
@@ -1341,13 +1604,13 @@ async function handleAnalyse(req: NextRequest) {
     // Additional signal metrics and lightweight buyer composition heuristics.
     // Keep the buyer panel aligned to a consistent 90-day signal window and never
     // imply a buyer type when the transaction record is silent.
-    const classifyBuyerFromTitle = (title: string) => {
+    const classifyBuyerFromTitle = (title: string, buyerName?: string | null) => {
       const t = title.toLowerCase()
       if (/sovereign wealth|sovereign fund|swf|state owned|government-backed|state-backed/.test(t)) return 'SWF'
       if (/private equity|pe firm|buyout|buyout firm|buyout fund|leveraged buyout|lbo|take private|buyout sponsor/.test(t)) return 'Private Equity'
       if (/series [abcedf]|seed round|venture capital|vc firm|angel investor|venture-backed|raised|growth equity|series\s+[a-z]+/.test(t)) return 'VC'
       if (/acquir|acquired by|acquires|acquisition|merger|takeover|strategic acquisition|strategic buyer|signed acquisition|purchase of/.test(t)) return 'Strategic'
-      return 'Undisclosed / unclassified'
+      return buyerName?.trim() ? 'Named buyer' : 'Undisclosed / unclassified'
     }
 
     const buyerCounts: Record<string, number> = {
@@ -1355,10 +1618,12 @@ async function handleAnalyse(req: NextRequest) {
       'Private Equity': 0,
       VC: 0,
       SWF: 0,
+      'Named buyer': 0,
       'Undisclosed / unclassified': 0,
     }
-    for (const item of buyerItems) {
-      const cls = classifyBuyerFromTitle(item.title)
+    const currentBuyerItems = enrichedDealTapeItems.filter(item => new Date(item.published_date) >= nDaysAgo(90))
+    for (const item of currentBuyerItems) {
+      const cls = classifyBuyerFromTitle(item.title, item.buyer_name)
       buyerCounts[cls] = (buyerCounts[cls] ?? 0) + 1
     }
     const totalBuyerSignals = Object.values(buyerCounts).reduce((s, v) => s + v, 0)
@@ -1394,7 +1659,15 @@ async function handleAnalyse(req: NextRequest) {
           displayNote: 'Tracked deal coverage is below the minimum for a stage call; sector context remains available.',
           showRawVerdict: false,
         }
-      : baseSignalAssessment
+      : signalTier === 'limited'
+        ? {
+            verdict: 'DIRECTIONAL READ',
+            badge: 'Directional · thin sample',
+            confidence: Math.min(baseSignalAssessment.confidence, 0.49),
+            displayNote: `A small sample of ${count90d} tracked deals points to an early direction. Treat it as a clue, not a market-wide pattern.`,
+            showRawVerdict: true,
+          }
+        : baseSignalAssessment
     const confidencePercent = Math.round(signalAssessment.confidence * 100)
     const lowDataMode = signalTier === 'insufficient'
     if (lowDataMode) {
@@ -1408,10 +1681,12 @@ async function handleAnalyse(req: NextRequest) {
     const dealMomentumPct = momentum == null ? null : Math.round(momentum * 100)
     const priorPeak = hasDocumentedPriorPeak(chartData, count90d, SIGNAL_THRESHOLDS.MIN_DEALS_FOR_STAGE)
     const showSignalGap = !lowDataMode && shouldShowSignalGap(mediaCount90d, count90d)
-    const showDealTrend = signalTier !== 'insufficient' && shouldShowDealTrend(chartData)
+    const showDealTrend = signalTier === 'sufficient' && shouldShowDealTrend(chartData)
     thematicStage = signalTier === 'insufficient'
-      ? { stage: 'Insufficient data', meaning: 'Not enough tracked data to place this thesis.' }
-      : calculateThematicStage(consensus.state, count90d, mediaCount90d, priorPeak)
+      ? { stage: 'Insufficient data', meaning: 'Fewer than two tracked deals were found, so the evidence cannot support a directional read.' }
+      : signalTier === 'limited'
+        ? { stage: 'Directional', meaning: 'More than one tracked deal points to an early direction, but the sample is too small to call a market-wide trend.' }
+        : calculateThematicStage(consensus.state, count90d, mediaCount90d, priorPeak)
 
     // Narrative velocity numeric (0-100) from ratio (map 0..3+ to 0..100)
     const nvRatio = narrativeVelocity.ratio || 0
@@ -1420,9 +1695,22 @@ async function handleAnalyse(req: NextRequest) {
     // Confidence band derived from data volume (used for signal strength)
     const confidence: 'high' | 'medium' | 'low' =
       count90d >= 20 ? 'high' : count90d >= 7 ? 'medium' : 'low'
+    const count12m = count365d
+    let quietRun = 0
+    let longestQuietGapMonths = 0
+    for (const item of chartData) {
+      quietRun = Number(item.deal_count ?? 0) === 0 ? quietRun + 1 : 0
+      longestQuietGapMonths = Math.max(longestQuietGapMonths, quietRun)
+    }
+    const windowDisagreement = count90d === 0 && count12m > 0
+      ? `No tracked deals in the last 90 days, while ${count12m} tracked deal${count12m === 1 ? '' : 's'} appear in 12 months.`
+      : count90d > 0 && count12m > count90d * 2
+        ? `${count90d} deals were tracked in the last 90 days, compared with ${count12m} in 12 months.`
+        : null
 
     // Signal strength label derived from confidence + clarity
     const signalStrength = ((): 'Weak' | 'Moderate' | 'Dense' => {
+      if (signalTier !== 'sufficient') return 'Weak'
       const clarity = signalClarityScore
       if (confidence === 'high' || (clarity >= 65 && premiaScore >= 60)) return 'Dense'
       if (clarity >= 40 || premiaScore >= 45) return 'Moderate'
@@ -1431,10 +1719,10 @@ async function handleAnalyse(req: NextRequest) {
 
     // Why bullets: 3–5 short, data-derived lines
     const whyBullets: string[] = []
-    whyBullets.push(`${count90d} transactions in last 90 days`)
+    whyBullets.push(`${pluralize(count90d, 'transaction')} in last 90 days`)
     if (showSignalGap && count90d > mediaCount90d) whyBullets.push('Deal activity exceeds media activity')
     else if (showSignalGap && mediaCount90d > count90d) whyBullets.push('Media attention exceeds confirmed transactions')
-    if (count30d > 0) {
+    if (count30d > 0 && signalTier === 'sufficient') {
       whyBullets.push(count90d < 10
         ? `Recent activity: ${count30d} of ${count90d} tracked item(s) occurred in the last 30 days`
         : dealMomentumPct == null
@@ -1457,11 +1745,11 @@ async function handleAnalyse(req: NextRequest) {
     // Key insights: three short bullets (max 15 words)
     const standout: string[] = []
     // Unusual: high deal/media gap
-    if (!lowDataMode && Math.abs(count90d - mediaCount90d) >= Math.max(3, Math.round(0.4 * Math.max(count90d, mediaCount90d)))) {
+    if (signalTier === 'sufficient' && Math.abs(count90d - mediaCount90d) >= Math.max(3, Math.round(0.4 * Math.max(count90d, mediaCount90d)))) {
       standout.push(count90d > mediaCount90d ? `${count90d} deals vs ${mediaCount90d} mentions` : `${mediaCount90d} mentions vs ${count90d} deals`)
     }
     // concentration in last 30 days
-    if (count30d >= Math.max(2, Math.round(0.4 * count90d))) standout.push(`${count30d} deals in last 30 days`) 
+    if (signalTier === 'sufficient' && count30d >= Math.max(2, Math.round(0.4 * count90d))) standout.push(`${count30d} deals in last 30 days`)
     // buyer dominance
     if (dominantBuyer && Number(dominantBuyer[1]) >= 50) {
       const dominantBuyerCount = buyerCounts[dominantBuyer[0]] ?? 0
@@ -1470,55 +1758,33 @@ async function handleAnalyse(req: NextRequest) {
         : `${dominantBuyer[0]} account for ${dominantBuyer[1]}% of signals`
       )
     }
-    const threeThings = lowDataMode ? [] : standout.slice(0, 3)
+    const threeThings = signalTier === 'sufficient' ? standout.slice(0, 3) : []
 
     // Scenario triggers (simple rules)
-    const scenarioTriggers = [
+    const scenarioTriggers = signalTier === 'sufficient' ? [
       { event: 'Media coverage triples', likelyImpact: 'Moves toward crowded' },
       { event: 'Deal volume declines sharply', likelyImpact: 'Weakens conviction' },
       { event: 'PE activity accelerates', likelyImpact: 'Changes market structure' },
       { event: 'Venture funding surges', likelyImpact: 'Increases narrative velocity' },
-    ]
+    ] : []
 
 
-    // Steps 5 + premia read in parallel
-    const thesisParams = {
-      userInput: thesis,
-      sector,
-      geography: reportGeography,
-      consensusState: consensus.state,
-      count30d,
-      count90d,
-      count365d,
-      mediaCount90d,
-      synthesisItems,
-      marketContext,
-      signalTier,
-      confidencePercent,
-      sourceCount,
-      activeMonths,
-      expansionDescription,
-    }
-    // Without skipThesis the route returns a cheap facts-only read; the written thesis comes from /api/thesis.
-    const factsOnly = skipThesis === true ? null : buildFactsOnly({
-      count30d,
-      count90d,
-      count365d,
-      mediaCount90d,
-      sourceCount,
-      items: synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[],
-    })
-    const [thesisText, premiaRead] = await Promise.all([
-      Promise.resolve(factsOnly?.text ?? ''),
-      generatePremiaRead({
+    // Prepare thesis evidence alongside the Premia Read so /api/thesis can run for every classification.
+    const dealFactsPromise = timed('deal_facts_prefetch', () => withTimeout(
+      prefetchDealFacts((synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[]).filter((i): i is { title: string; url: string; published_date?: string; source?: string } => Boolean(i.title && i.url)), { limit: 6, budgetMs: 8_000 }), budget(8_500, 4_000),
+    ))
+    const [premiaRead] = await Promise.all([
+      lowDataMode ? Promise.resolve('') : timed('premia_read_total', async () => await withTimeout(generatePremiaRead({
         userInput: thesis,
         sector,
+        searchTopic: raw_query,
         geography: reportGeography,
         consensusState: consensus.state,
         signalAssessment,
         thematicStage: thematicStage.stage,
         narrativeVelocityLabel: narrativeVelocity.label,
         count90d,
+        count365d,
         mediaCount90d,
         sourceCount,
         dataVolume,
@@ -1527,71 +1793,200 @@ async function handleAnalyse(req: NextRequest) {
         maturity: maturityResult.maturity,
         signalTier,
         confidencePercent,
-      }),
-      // Resolve and extract the top deals now so the thesis step finds them in the deal-facts cache.
-      skipThesis === true
-        ? timed('deal_facts_prefetch', () => withTimeout(
-            prefetchDealFacts((synthesisItems as { title?: string; url?: string; published_date?: string; source?: string }[]).filter((i): i is { title: string; url: string; published_date?: string; source?: string } => Boolean(i.title && i.url)), { limit: 6, budgetMs: 8_000 }),
-            8_500,
-          ))
-        : Promise.resolve(undefined),
-    ]).then(r => [r[0], r[1]] as [string, string])
+        headlines: (synthesisItems as { title?: string }[]).map(i => i.title ?? '').filter((t): t is string => Boolean(t)),
+      }), budget(9_000, 3_000)) ?? (count90d === 0
+        ? buildThinDataPremiaRead({ query: { sector, geography: reportGeography }, counts: { core90d: count90d, core12m: count12m }, rules: ANALYSIS_RULES, classification: { direction: count12m > 0 ? 'Early signal (limited data)' : 'Insufficient Data' } })
+        : buildThinDataPremiaRead({ query: { sector, geography: reportGeography }, counts: { core90d: count90d, core12m: count12m }, rules: ANALYSIS_RULES, classification: { direction: 'Directional' } }))),
+      dealFactsPromise,
+    ])
 
-    return NextResponse.json({
-      low_data_mode: lowDataMode,
-      signal_tier: signalTier,
-      signal_thresholds: SIGNAL_THRESHOLDS,
-      geography,
+    // Thin pages need useful, explicitly non-deal context. Search is free RSS
+    // plus existing public research; failure is isolated from deal classification.
+    const sectorContextResult = await sectorContextPromise
+    const sectorContext = sectorContextResult ?? fallbackSectorContext({
       sector,
-      consensus,
-      signal_assessment: signalAssessment,
-      chart_data: chartData,
-      deal_tape: dealTapeItems,
-      stats: {
-        count_30d: count30d,
-        count_90d: count90d,
-        count_365d: count365d,
-        count_prior_90d: countPrior90d ?? 0,
-        active_months: activeMonths,
-        media_sources: mediaUniqueSources,
-        media_30d: mediaCount30d,
-        media_mentions_90d: mediaCount90d,
-        source_count: sourceCount,
-        source_names: Array.from(sourceNames),
-        items_tracked: dataVolume,
-        data_volume: dataVolume,
-        expansion_description: expansionDescription,
-        expansion_timed_out: expansionTimedOut,
-        distinct_deal_source_count: confidenceMetadata.distinct_deal_source_count,
-        distinct_narrative_source_count: confidenceMetadata.distinct_narrative_source_count,
-        feed_health_summary: confidenceMetadata.feed_health_summary,
-        velocity_ratio: Math.round(velocityRatio * 100) / 100,
-        signal_gap: showSignalGap ? count90d - mediaCount90d : null,
-        show_signal_gap: showSignalGap,
-        show_deal_trend: showDealTrend,
-        confidence,
-        signal_window_label: '90-day signal window',
-        context_window_label: '12-month context window',
-      },
-      premia_read: premiaRead,
-      thematic_stage: thematicStage,
-      narrative_velocity: narrativeVelocity,
-      thesis: thesisText,
-      thesis_sources: factsOnly?.sources ?? [],
-      thesis_inputs: skipThesis === true ? thesisParams : undefined,
-      evidence: evidenceItems,
-      market_context: marketContext,
-      premia_score: lowDataMode ? confidencePercent : premiaScore,
-      deal_momentum: dealMomentumPct,
-      narrative_velocity_score: narrativeVelocityScore,
-      signal_strength: signalStrength,
-      why_bullets: whyBullets,
-      buyer_composition: totalBuyerSignals > 0 ? buyerComposition : undefined,
-      buyer_counts: buyerCounts,
-      buyer_sample_count: totalBuyerSignals,
-      three_things: threeThings,
-      scenario_triggers: scenarioTriggers,
+      geography: reportGeography,
+      market: scopedMarketContext,
+      trackedDeals: enrichedDealTapeItems.map(item => ({ title: item.title, url: item.url, published_date: item.published_date, source: item.source })),
     })
+    const regionalTimelineCount = sectorContext?.timeline.filter(item => item.tier === 'Regional context').length ?? 0
+    const regionalDealCount = sectorContext?.timeline.filter(item => item.tier === 'Regional context' && item.tag === 'Regional deal').length ?? 0
+    const regionalContextCount = Math.max(0, regionalTimelineCount - regionalDealCount)
+    const adjacentTimelineCount = sectorContext?.timeline.filter(item => item.tier === 'Adjacent context').length ?? 0
+    const cutoff12mMs = nDaysAgo(365).getTime()
+    const cutoff180Ms = nDaysAgo(180).getTime()
+    const core180Count = enrichedDealTapeItems.filter(item => {
+      const date = new Date(item.published_date).getTime()
+      return Number.isFinite(date) && date >= cutoff180Ms
+    }).length
+    const core12mCount = enrichedDealTapeItems.filter(item => {
+      const date = new Date(item.published_date).getTime()
+      return Number.isFinite(date) && date >= cutoff12mMs
+    }).length
+    const widenedSectorItems = (widenedDealData?.dealTapeItems ?? []).filter(item => !enrichedDealTapeItems.some(core => core.url === item.url))
+    const evidence = {
+      core90d: count90d,
+      core180d: core180Count,
+      core12m: core12mCount,
+      widenedSector12m: widenedSectorItems.length,
+      regionalDeals12m: regionalDealCount,
+      regional12m: regionalContextCount,
+      adjacent12m: adjacentTimelineCount,
+      corePrior90d: countPrior90d ?? 0,
+      coreSources: dealSourceNames.size,
+    }
+    const classification = classifyAnalysis(evidence)
+    const scopeLabel = `${pluralize(count90d, 'core deal')} in ${geography} over 90 days; ${pluralize(core12mCount, 'core deal')} over 12 months; ${pluralize(widenedSectorItems.length, 'widened-sector item')}; ${pluralize(regionalDealCount, 'regional deal')}; ${pluralize(regionalContextCount, 'regional context item')}; ${pluralize(adjacentTimelineCount, 'adjacent item')}`
+    const itemsPassingRelevance = new Set([
+      ...dealTapeItems,
+      ...(sectorContext?.timeline ?? []),
+      ...(sectorContext?.sources ?? []),
+      ...(scopedMarketContext?.research_sources ?? []),
+    ].map(item => item.url).filter((url): url is string => Boolean(url))).size
+    const analysis = {
+      query: { ...parsedQuery, original: thesis },
+      evidence: { ...evidence, itemsPassingRelevance },
+      counts: { core90d: count90d, core180d: core180Count, core12m: core12mCount, widenedSector12m: widenedSectorItems.length, regionalDeals12m: regionalDealCount, regional12m: regionalContextCount, adjacent12m: adjacentTimelineCount, dealSources: dealSourceNames.size, mediaItems90d: mediaCount90d },
+      classification: { ...classification, scopeLabel },
+      rules: ANALYSIS_RULES,
+      relevanceDegraded: currentTimer()?.flags.relevance_degraded === true,
+      context: { ...(sectorContext ?? {}), items: sectorContext?.timeline ?? [], sources: sectorContext?.sources ?? [], primer: sectorContext?.primer ?? [] },
+    }
+    const analysisValidation = validateAnalysis(analysis)
+    if (!analysisValidation.valid) console.error('[analysis-validator] failed; using factual read:', analysisValidation.failures)
+    const backgroundSources = citedBackgroundSources(analysis.context).slice(0, 12).map((source: { title: string; content?: string; source: string; url: string; date: string }) => ({
+      title: source.title,
+      content: (source.content ?? source.title).slice(0, 1200),
+      source: source.source,
+      url: source.url,
+      date: source.date,
+    }))
+    const analysisContext = {
+      classification: {
+        direction: analysis.classification.direction,
+        strength: analysis.classification.strength,
+        scope: analysis.classification.scope,
+        rule: analysis.classification.rule,
+        scopeLabel: analysis.classification.scopeLabel,
+      },
+      counts: analysis.counts,
+      rules: analysis.rules,
+    }
+    const thesisParams = {
+      userInput: thesis,
+      sector,
+      searchTopic: raw_query,
+      rawQuery: raw_query,
+      subSector: (parsedQuery as { sub_sector?: string }).sub_sector ?? '',
+      sectorPrimer: sectorContext?.primer ?? [],
+      geography: reportGeography,
+      consensusState: consensus.state,
+      count30d,
+      count90d,
+      count365d,
+      mediaCount90d,
+      synthesisItems,
+      backgroundSources,
+      analysisContext,
+      marketContext: scopedMarketContext,
+      signalTier,
+      confidencePercent,
+      sourceCount,
+      activeMonths,
+      expansionDescription,
+    }
+    const policyTags = new Set(['Procurement', 'Indigenisation', 'Budget', 'FDI/Regulation', 'Exports', 'Official source'])
+    const policySourceNames = new Set([
+      ...publicLanes.policyItems.map(item => item.source),
+      ...(sectorContext?.timeline ?? []).filter(item => item.tier === 'Regional context' && item.tag && policyTags.has(item.tag)).map(item => item.source),
+    ].filter(Boolean))
+    const thinDataRead = buildThinDataPremiaRead(analysis)
+    const narrativeCountValidation = validateNarrativeCounts(thinDataRead, analysis.counts, analysis.rules, [analysis.query.sector, analysis.query.geography])
+    if (!narrativeCountValidation.valid) console.error('[analysis-narrative-count-validator] failed; using canonical read:', narrativeCountValidation.failures)
+    const finalPremiaRead = lowDataMode
+      ? narrativeCountValidation.valid ? thinDataRead : buildThinDataPremiaRead(analysis)
+      : premiaRead
+    const finalSignalAssessment = lowDataMode && classification.direction === 'Early signal (limited data)'
+      ? { ...signalAssessment, verdict: 'EARLY SIGNAL (LIMITED DATA)', displayNote: `Evidence is limited and comes from ${analysis.classification.scopeLabel}. Wider evidence does not change the 90-day tracked-deal stage threshold.`, showRawVerdict: false }
+      : signalAssessment
+
+    Object.assign(analysis, {
+      note: getAIStatusNote(),
+      classification: {
+        ...analysis.classification,
+        tier: signalTier,
+        lowDataMode,
+        consensus,
+        assessment: finalSignalAssessment,
+        thematicStage,
+      },
+      thresholds: SIGNAL_THRESHOLDS,
+      counts: {
+        ...analysis.counts,
+        core30d: count30d,
+        corePrior90d: countPrior90d ?? 0,
+        core12mChart: count12m,
+        activeMonths,
+        mediaItems30d: mediaCount30d,
+        sourceCount,
+        mediaSources: mediaUniqueSources,
+        totalItemsTracked: dataVolume,
+      },
+      coverage: {
+        sourceNames: Array.from(sourceNames),
+        dealSourceNames: Array.from(dealSourceNames),
+        mediaSourceNames,
+        dealPublisherCount: confidenceMetadata.distinct_deal_source_count,
+        mediaPublisherCount: confidenceMetadata.distinct_narrative_source_count,
+        feedHealth: confidenceMetadata.feed_health_summary,
+        lanes: {
+          deals: dealSourceNames.size,
+          media: mediaUniqueSources,
+          filings: new Set(publicLanes.filingItems.map(item => item.source)).size,
+          policy: policySourceNames.size,
+          startupTrackers: new Set(startupItemsDeduped.map(item => item.source)).size,
+        },
+      },
+      metrics: {
+        averageMonthly12m: Math.round((count12m / 12) * 10) / 10,
+        longestQuietGapMonths,
+        windowDisagreement,
+        analysisAsOf: new Date().toISOString(),
+        expansionDescription,
+        expansionTimedOut,
+        velocityRatio: Math.round(velocityRatio * 100) / 100,
+        signalGap: showSignalGap ? count90d - mediaCount90d : null,
+        showSignalGap,
+        showDealTrend,
+        evidenceConfidence: confidence,
+        signalWindowLabel: '90-day signal window',
+        contextWindowLabel: '12-month context window',
+        narrativeVelocity,
+        premiaScore: signalTier === 'sufficient' ? premiaScore : confidencePercent,
+        dealMomentum: dealMomentumPct,
+        narrativeVelocityScore,
+        signalStrength,
+      },
+      deals: { chart: chartData, tape: enrichedDealTapeItems, policy: publicLanes.policyItems, filings: publicLanes.filingItems, startupTrackers: startupItemsDeduped },
+      market: scopedMarketContext,
+      sources: { evidence: evidenceItems },
+      narrative: {
+        premiaRead: finalPremiaRead,
+        fullAnalysis: '',
+        fullAnalysisSources: [],
+        fullAnalysisInputs: thesisParams,
+        why: whyBullets,
+        threeThings,
+        scenarioTriggers,
+      },
+      parties: {
+        buyerComposition: totalBuyerSignals > 0 ? buyerComposition : undefined,
+        buyerCounts,
+        buyerSampleCount: totalBuyerSignals,
+        buyerNames: Array.from(new Set(currentBuyerItems.map(item => item.buyer_name?.trim()).filter((name): name is string => Boolean(name)))),
+      },
+    })
+    return NextResponse.json({ analysis })
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unknown error'
     console.error('Analyse error:', message)

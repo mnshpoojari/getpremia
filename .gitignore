@@ -1,6 +1,8 @@
 .env.local
 .env
+test-artifacts/
 __pycache__/
 *.pyc
 node_modules/
 .next/
+tsconfig.tsbuildinfo

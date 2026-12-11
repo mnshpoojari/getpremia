@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { GeminiSemaphore } from './geminiLimiter.js'
 
 type Stage = { ms: number; calls: number; first: number; last: number }
+type GeminiCall = { purpose: string; status: number | string; latency_ms: number; count: number; purpose_count: number }
 
 // Collects wall-clock timings per named stage for one request.
 // `ms` is the summed time of every call in the stage; `wall` is first start to last end,
@@ -11,6 +13,21 @@ export class StageTimer {
   readonly quotaHits: string[] = []
   readonly thinkingTokens: Record<string, number> = {}
   readonly flags: Record<string, unknown> = {}
+  private geminiCalls: GeminiCall[] = []
+  private static geminiSemaphore = new GeminiSemaphore(3)
+
+  async withGeminiSlot<T>(fn: () => Promise<T>): Promise<T> {
+    return StageTimer.geminiSemaphore.withSlot(fn)
+  }
+
+  recordGeminiCall(purpose: string, status: number | string, latencyMs: number) {
+    const purposeCount = this.geminiCalls.filter(call => call.purpose === purpose).length + 1
+    const count = this.geminiCalls.length + 1
+    const call = { purpose, status, latency_ms: latencyMs, count, purpose_count: purposeCount }
+    this.geminiCalls.push(call)
+    if (status === 429 || status === '429') console.error('[gemini-429]', JSON.stringify(call))
+    console.info('[gemini-call]', JSON.stringify(call))
+  }
 
   async time<T>(name: string, fn: () => Promise<T>): Promise<T> {
     const start = Date.now()
@@ -47,8 +64,19 @@ export class StageTimer {
       quota_hits: this.quotaHits,
       flags: this.flags,
       thinking_tokens: this.thinkingTokens,
+      gemini_calls: this.geminiCalls,
       total_ms: Date.now() - this.startedAt,
     }
+  }
+
+  logGeminiSummary() {
+    const byPurpose: Record<string, number> = {}
+    const errors: Array<{ purpose: string; status: number | string }> = []
+    for (const call of this.geminiCalls) {
+      byPurpose[call.purpose] = (byPurpose[call.purpose] ?? 0) + 1
+      if (call.status === 'error' || (typeof call.status === 'number' && call.status >= 400)) errors.push({ purpose: call.purpose, status: call.status })
+    }
+    console.info('[gemini-calls] total=' + this.geminiCalls.length + ' by_purpose=' + JSON.stringify(byPurpose) + ' errors=' + JSON.stringify(errors))
   }
 }
 
